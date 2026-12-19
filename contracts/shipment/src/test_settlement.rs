@@ -1,7 +1,8 @@
 use crate::test_helpers::*;
 use crate::test_utils::dummy_hash;
 use crate::types::*;
-use soroban_sdk::testutils::Address as _;
+use crate::NavinError;
+use navin_nft::{NavinShipmentNft, NavinShipmentNftClient};
 use soroban_sdk::{Address, BytesN, Env};
 
 fn seeded_hash(env: &Env, seed: u8) -> BytesN<32> {
@@ -11,6 +12,54 @@ fn seeded_hash(env: &Env, seed: u8) -> BytesN<32> {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_deposit_escrow_rejects_admin_as_non_sender() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(&env),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86400),
+    );
+
+    let result = client.try_deposit_escrow(&admin, &shipment_id, &1_000);
+    assert_eq!(result, Err(Ok(NavinError::Unauthorized)));
+    assert_eq!(client.get_settlement_count(), 0);
+}
+
+#[test]
+fn test_configure_settlement_nft_rejects_non_nft_address() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let not_an_nft = Address::generate(&env);
+
+    let result = client.try_configure_settlement_nft(
+        &admin,
+        &not_an_nft,
+        &soroban_sdk::symbol_short!("SettleNFT"),
+        &soroban_sdk::symbol_short!("SETTLE"),
+    );
+    assert_eq!(result, Err(Ok(NavinError::NftConfigurationFailed)));
+}
+
+/// An unknown settlement ID must return `SettlementNotFound`, not
+/// `ShipmentNotFound`, so integrators can tell the two apart.
+#[test]
+fn test_get_settlement_unknown_id_returns_settlement_not_found() {
+    let (_env, client, _admin, _token_contract) = setup_initialized_shipment_env();
+
+    let result = client.try_get_settlement(&999);
+    assert_eq!(result, Err(Ok(NavinError::SettlementNotFound)));
+}
 
 /// Test that deposit_escrow creates a settlement record in Pending state
 /// and transitions to Completed on success.
@@ -273,6 +322,24 @@ fn test_refund_escrow_settlement_failure() {
 #[test]
 fn test_release_escrow_settlement_failure() {
     let (env, client, admin, _token_contract) = setup_initialized_shipment_env_with_failing_token();
+    let nft = NavinShipmentNftClient::new(
+        &env,
+        &env.register(
+            NavinShipmentNft,
+            (
+                client.address.clone(),
+                soroban_sdk::symbol_short!("SettleNFT"),
+                soroban_sdk::symbol_short!("SETTLE"),
+            ),
+        ),
+    );
+    client.configure_settlement_nft(
+        &admin,
+        &nft.address,
+        &soroban_sdk::symbol_short!("SettleNFT"),
+        &soroban_sdk::symbol_short!("SETTLE"),
+    );
+
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
     let receiver = Address::generate(&env);
@@ -313,6 +380,7 @@ fn test_release_escrow_settlement_failure() {
     // Verify no active settlement
     let active = client.get_active_settlement(&shipment_id);
     assert!(active.is_none());
+    assert_eq!(nft.total_supply(), 0);
 }
 
 /// Test settlement state transitions through full lifecycle.
@@ -456,4 +524,306 @@ fn test_multiple_shipments_independent_settlements() {
     assert_eq!(settlement2.amount, 2000);
 
     assert_eq!(client.get_settlement_count(), 2);
+}
+
+// ── #1224: every escrow-moving path goes through the settlement pipeline ─────
+
+/// Shared setup: company/carrier registered, shipment created, escrow deposited.
+fn shipment_with_escrow(
+    env: &Env,
+    client: &crate::NavinShipmentClient,
+    admin: &Address,
+    escrow_amount: i128,
+) -> (Address, Address, u64) {
+    let company = Address::generate(env);
+    let carrier = Address::generate(env);
+    let receiver = Address::generate(env);
+
+    client.add_company(admin, &company);
+    client.add_carrier(admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(env),
+        &soroban_sdk::Vec::new(env),
+        &(env.ledger().timestamp() + 86400),
+    );
+    client.deposit_escrow(&company, &shipment_id, &escrow_amount);
+    (company, carrier, shipment_id)
+}
+
+/// cancel_shipment must refund through the settlement pipeline: a completed
+/// Refund settlement record exists and the escrow key is cleaned up.
+#[test]
+fn test_cancel_shipment_creates_refund_settlement() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (company, _carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 1000);
+    assert_eq!(client.get_settlement_count(), 1);
+
+    let reason_hash = BytesN::from_array(&env, &[7u8; 32]);
+    client.cancel_shipment(&company, &shipment_id, &reason_hash);
+
+    // deposit + refund settlements, both completed
+    assert_eq!(client.get_settlement_count(), 2);
+    let refund = client.get_settlement(&2);
+    assert_eq!(refund.operation, SettlementOperation::Refund);
+    assert_eq!(refund.state, SettlementState::Completed);
+    assert_eq!(refund.amount, 1000);
+    assert_eq!(refund.to, company);
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::Cancelled);
+    assert_eq!(shipment.escrow_amount, 0);
+
+    env.as_contract(&client.address, || {
+        assert!(
+            !crate::storage::has_escrow_entry(&env, shipment_id),
+            "escrow key must be removed after settlement"
+        );
+    });
+}
+
+/// check_deadline auto-expiry must also refund through the settlement pipeline.
+#[test]
+fn test_check_deadline_creates_refund_settlement() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (_company, _carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 500);
+
+    // Jump past deadline + default grace period (86400s).
+    use soroban_sdk::testutils::Ledger;
+    env.ledger()
+        .set_timestamp(env.ledger().timestamp() + 86400 + 86400 + 1);
+    client.check_deadline(&shipment_id);
+
+    assert_eq!(client.get_settlement_count(), 2);
+    let refund = client.get_settlement(&2);
+    assert_eq!(refund.operation, SettlementOperation::Refund);
+    assert_eq!(refund.state, SettlementState::Completed);
+    assert_eq!(refund.amount, 500);
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::Cancelled);
+    assert_eq!(shipment.escrow_amount, 0);
+}
+
+/// ForceRelease via multi-sig must release through the settlement pipeline.
+#[test]
+fn test_force_release_creates_release_settlement() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (_company, carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 700);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let reason_hash = BytesN::from_array(&env, &[9u8; 32]);
+    let action = crate::types::AdminAction::ForceRelease(shipment_id, reason_hash.clone());
+    let proposal_id = client.propose_action(&admin, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    assert_eq!(client.get_settlement_count(), 2);
+    let release = client.get_settlement(&2);
+    assert_eq!(release.operation, SettlementOperation::Release);
+    assert_eq!(release.state, SettlementState::Completed);
+    assert_eq!(release.amount, 700);
+    assert_eq!(release.to, carrier);
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::Delivered);
+    assert_eq!(shipment.escrow_amount, 0);
+}
+
+/// ForceRefund via multi-sig must refund through the settlement pipeline.
+#[test]
+fn test_force_refund_creates_refund_settlement() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (company, _carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 800);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let reason_hash = BytesN::from_array(&env, &[10u8; 32]);
+    let action = crate::types::AdminAction::ForceRefund(shipment_id, reason_hash);
+    let proposal_id = client.propose_action(&admin, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    assert_eq!(client.get_settlement_count(), 2);
+    let refund = client.get_settlement(&2);
+    assert_eq!(refund.operation, SettlementOperation::Refund);
+    assert_eq!(refund.state, SettlementState::Completed);
+    assert_eq!(refund.amount, 800);
+    assert_eq!(refund.to, company);
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::Cancelled);
+    assert_eq!(shipment.escrow_amount, 0);
+}
+
+/// PartialRefund dispute resolution must produce two settlements (release +
+/// refund) for the split shares, all through the settlement pipeline.
+#[test]
+fn test_resolve_dispute_partial_refund_creates_split_settlements() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (company, carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 1001);
+
+    let dispute_reason = BytesN::from_array(&env, &[11u8; 32]);
+    client.raise_dispute(&company, &shipment_id, &dispute_reason);
+
+    let resolve_reason = BytesN::from_array(&env, &[12u8; 32]);
+    client.resolve_dispute(
+        &admin,
+        &shipment_id,
+        &crate::types::DisputeResolution::PartialRefund,
+        &resolve_reason,
+    );
+
+    // deposit + release(500) + refund(501)
+    assert_eq!(client.get_settlement_count(), 3);
+    let release = client.get_settlement(&2);
+    assert_eq!(release.operation, SettlementOperation::Release);
+    assert_eq!(release.state, SettlementState::Completed);
+    assert_eq!(release.amount, 500);
+    assert_eq!(release.to, carrier);
+    let refund = client.get_settlement(&3);
+    assert_eq!(refund.operation, SettlementOperation::Refund);
+    assert_eq!(refund.state, SettlementState::Completed);
+    assert_eq!(refund.amount, 501);
+    assert_eq!(refund.to, company);
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
+    assert_eq!(shipment.escrow_amount, 0);
+}
+
+// ── #1225: ContractConfig::auto_mint_nft gates settlement proof minting ──────
+
+/// Register a settlement NFT and return its client.
+fn register_settlement_nft<'a>(
+    env: &'a Env,
+    client: &crate::NavinShipmentClient,
+    admin: &Address,
+) -> NavinShipmentNftClient<'a> {
+    let nft = NavinShipmentNftClient::new(
+        env,
+        &env.register(
+            NavinShipmentNft,
+            (
+                client.address.clone(),
+                soroban_sdk::symbol_short!("SettleNFT"),
+                soroban_sdk::symbol_short!("SETTLE"),
+            ),
+        ),
+    );
+    client.configure_settlement_nft(
+        admin,
+        &nft.address,
+        &soroban_sdk::symbol_short!("SettleNFT"),
+        &soroban_sdk::symbol_short!("SETTLE"),
+    );
+    nft
+}
+
+/// Drive a shipment to Delivered with escrow held, then release to carrier.
+fn deliver_and_release(
+    env: &Env,
+    client: &crate::NavinShipmentClient,
+    admin: &Address,
+    company: &Address,
+    carrier: &Address,
+    receiver: &Address,
+) -> u64 {
+    let shipment_id = client.create_shipment(
+        company,
+        receiver,
+        carrier,
+        &dummy_hash(env),
+        &soroban_sdk::Vec::new(env),
+        &(env.ledger().timestamp() + 86400),
+    );
+    client.deposit_escrow(company, &shipment_id, &5_000);
+    client.update_status(
+        admin,
+        &shipment_id,
+        &ShipmentStatus::InTransit,
+        &BytesN::from_array(env, &[0x71u8; 32]),
+    );
+    client.update_status(
+        admin,
+        &shipment_id,
+        &ShipmentStatus::AtCheckpoint,
+        &BytesN::from_array(env, &[0x72u8; 32]),
+    );
+    client.update_status(
+        admin,
+        &shipment_id,
+        &ShipmentStatus::Delivered,
+        &BytesN::from_array(env, &[0x73u8; 32]),
+    );
+    client.release_escrow(receiver, &shipment_id);
+    shipment_id
+}
+
+/// With `auto_mint_nft = false` (the default), a configured settlement NFT
+/// must NOT be minted to on release — the flag is the master switch (#1225).
+#[test]
+fn test_auto_mint_nft_disabled_skips_minting() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let nft = register_settlement_nft(&env, &client, &admin);
+    assert!(!client.get_contract_config().auto_mint_nft);
+
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = deliver_and_release(&env, &client, &admin, &company, &carrier, &receiver);
+
+    // The settlement still completed — only the NFT mint is skipped.
+    let release = client.get_settlement(&2);
+    assert_eq!(release.state, SettlementState::Completed);
+    assert_eq!(
+        nft.total_supply(),
+        0,
+        "no proof NFT may be minted while auto_mint_nft is false"
+    );
+    let _ = shipment_id;
+}
+
+/// With `auto_mint_nft = true`, the same release mints exactly one proof NFT.
+#[test]
+fn test_auto_mint_nft_enabled_mints_settlement_proof() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let nft = register_settlement_nft(&env, &client, &admin);
+
+    let mut cfg = client.get_contract_config();
+    cfg.auto_mint_nft = true;
+    client.update_config(&admin, &cfg);
+    assert!(client.get_contract_config().auto_mint_nft);
+
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = deliver_and_release(&env, &client, &admin, &company, &carrier, &receiver);
+
+    assert_eq!(
+        nft.total_supply(),
+        1,
+        "exactly one proof NFT must be minted when auto_mint_nft is true"
+    );
+    // The proof is minted to the settlement recipient (the carrier on release).
+    assert_eq!(nft.owner_of(&shipment_id), carrier);
 }

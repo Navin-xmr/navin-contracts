@@ -1,6 +1,6 @@
 extern crate std;
 
-use crate::test_helpers::setup_shipment_env;
+use crate::test_helpers::{setup_initialized_shipment_env, setup_shipment_env};
 
 use crate::{NavinShipment, NavinShipmentClient};
 use soroban_sdk::{
@@ -22,7 +22,6 @@ impl TtlMockToken {
     }
     pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
 }
-
 
 fn create_test_shipment(
     client: &NavinShipmentClient,
@@ -49,7 +48,7 @@ fn create_test_shipment(
 
 #[test]
 fn test_ttl_health_summary_no_shipments() {
-    let (_env, client, _admin, _token_contract) = setup_shipment_env();
+    let (_env, client, _admin, _token_contract) = setup_initialized_shipment_env();
 
     let health = client.get_status_summary();
 
@@ -64,7 +63,7 @@ fn test_ttl_health_summary_no_shipments() {
 
 #[test]
 fn test_ttl_health_summary_single_shipment() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -82,7 +81,7 @@ fn test_ttl_health_summary_single_shipment() {
 
 #[test]
 fn test_ttl_health_summary_multiple_shipments() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -102,7 +101,7 @@ fn test_ttl_health_summary_multiple_shipments() {
 
 #[test]
 fn test_ttl_health_summary_deterministic() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -132,7 +131,7 @@ fn test_ttl_health_summary_not_initialized() {
 
 #[test]
 fn test_ttl_health_summary_edge_case_exactly_20_shipments() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -150,8 +149,40 @@ fn test_ttl_health_summary_edge_case_exactly_20_shipments() {
 }
 
 #[test]
+fn test_ttl_health_summary_can_sample_recent_shipments() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.set_company_shipment_limit(&admin, &company, &200);
+
+    for i in 0..150u8 {
+        create_test_shipment(&client, &env, &company, &carrier, i);
+    }
+
+    let oldest = client.get_ttl_health_summary(&1, &50);
+    assert_eq!(oldest.total_shipment_count, 150);
+    assert_eq!((oldest.sampled_start_id, oldest.sampled_end_id), (1, 50));
+    assert_eq!(oldest.sampled_count, 50);
+
+    let recent = client.get_ttl_health_summary(&101, &50);
+    assert_eq!(recent.total_shipment_count, 150);
+    assert_eq!((recent.sampled_start_id, recent.sampled_end_id), (101, 150));
+    assert_eq!(recent.sampled_count, 50);
+    assert_eq!(recent.persistent_count, 50);
+    assert_eq!(recent.missing_or_archived_count, 0);
+    assert_eq!(recent.persistent_percentage, 100);
+
+    // Requests larger than the effective batch limit are capped.
+    let capped = client.get_ttl_health_summary(&100, &1000);
+    assert_eq!((capped.sampled_start_id, capped.sampled_end_id), (100, 149));
+    assert_eq!(capped.sampled_count, 50);
+}
+
+#[test]
 fn test_ttl_extended_on_active_mutation() {
-    let (env, client, admin, _token) = setup_shipment_env();
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -210,7 +241,7 @@ fn test_ttl_extended_on_active_mutation() {
 
 #[test]
 fn test_instance_ttl_refreshes_on_active_read() {
-    let (env, client, _admin, _token) = setup_shipment_env();
+    let (env, client, _admin, _token) = setup_initialized_shipment_env();
 
     let ttl_before_read = env.as_contract(&client.address, || env.storage().instance().get_ttl());
 
@@ -232,7 +263,7 @@ fn test_instance_ttl_refreshes_on_active_read() {
 
 #[test]
 fn test_ttl_not_extended_for_archived_terminal_shipment() {
-    let (env, client, admin, _token) = setup_shipment_env();
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -280,7 +311,7 @@ fn test_ttl_not_extended_for_archived_terminal_shipment() {
 /// Verify that health output matches actual storage state at TTL boundaries.
 #[test]
 fn test_ttl_health_output_matches_storage_state() {
-    let (env, client, admin, _token) = setup_shipment_env();
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
 
     let company = Address::generate(&env);
     let carrier = Address::generate(&env);
@@ -305,4 +336,155 @@ fn test_ttl_health_output_matches_storage_state() {
             "Health output must match actual storage state"
         );
     });
+}
+
+// ── #1223: archive_shipment gated on terminal status + settled escrow ────────
+
+/// A shipment that reached a terminal status while still holding escrow must
+/// not be archivable: the archived payload would be unreachable for the
+/// release/refund settlement that still has to happen (#1223).
+#[test]
+fn test_archive_rejected_while_escrow_unsettled() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(&env, &[0x31u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+    client.deposit_escrow(&company, &shipment_id, &1_000);
+
+    // Drive to a terminal status WITHOUT settling escrow: update_status never
+    // moves tokens (only confirm_delivery / settlement paths do).
+    client.update_status(
+        &admin,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[0x32u8; 32]),
+    );
+    client.update_status(
+        &admin,
+        &shipment_id,
+        &crate::ShipmentStatus::AtCheckpoint,
+        &BytesN::from_array(&env, &[0x33u8; 32]),
+    );
+    client.update_status(
+        &admin,
+        &shipment_id,
+        &crate::ShipmentStatus::Delivered,
+        &BytesN::from_array(&env, &[0x34u8; 32]),
+    );
+
+    assert_eq!(
+        client.try_archive_shipment(&admin, &shipment_id),
+        Err(Ok(crate::NavinError::EscrowLocked)),
+        "archiving with unsettled escrow must fail with EscrowLocked"
+    );
+
+    // The shipment must remain reachable in persistent storage.
+    env.as_contract(&client.address, || {
+        assert!(crate::storage::has_persistent_shipment(&env, shipment_id));
+        assert!(!crate::storage::is_shipment_archived(&env, shipment_id));
+    });
+}
+
+/// Paused contracts reject archive like other state-changing entry points.
+#[test]
+fn test_archive_rejected_while_paused() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(&env, &[0x41u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+    let reason_hash = BytesN::from_array(&env, &[0x42u8; 32]);
+    client.cancel_shipment(&company, &shipment_id, &reason_hash);
+
+    client.pause(&admin);
+    assert_eq!(
+        client.try_archive_shipment(&admin, &shipment_id),
+        Err(Ok(crate::NavinError::ContractPaused))
+    );
+    client.unpause(&admin);
+
+    // Unpaused, the same archive now succeeds (terminal + escrow settled).
+    client.archive_shipment(&admin, &shipment_id);
+    env.as_contract(&client.address, || {
+        assert!(crate::storage::is_shipment_archived(&env, shipment_id));
+    });
+}
+
+/// Re-archiving an archived shipment reports ShipmentAlreadyCompleted rather
+/// than falling through to ShipmentNotFound (#1223 ordering).
+#[test]
+fn test_archive_twice_reports_already_completed() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(&env, &[0x51u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+    let reason_hash = BytesN::from_array(&env, &[0x52u8; 32]);
+    client.cancel_shipment(&company, &shipment_id, &reason_hash);
+
+    client.archive_shipment(&admin, &shipment_id);
+    assert_eq!(
+        client.try_archive_shipment(&admin, &shipment_id),
+        Err(Ok(crate::NavinError::ShipmentAlreadyCompleted))
+    );
+}
+
+/// Non-terminal shipments are still rejected with InvalidStatus, and the
+/// escrow check only applies after the status gate.
+#[test]
+fn test_archive_rejected_for_non_terminal_status() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(&env, &[0x61u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+    assert_eq!(
+        client.try_archive_shipment(&admin, &shipment_id),
+        Err(Ok(crate::NavinError::InvalidStatus))
+    );
 }
