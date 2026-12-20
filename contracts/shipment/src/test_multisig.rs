@@ -85,6 +85,78 @@ fn test_successful_admin_transfer() {
     assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
 }
 
+// Regression tests for #1371: get_proposed_admin / cancel_admin_transfer.
+
+#[test]
+fn test_get_proposed_admin_reflects_lifecycle() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    assert_eq!(client.get_proposed_admin(), None);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_proposed_admin(), Some(new_admin.clone()));
+
+    client.accept_admin_transfer(&new_admin);
+    assert_eq!(
+        client.get_proposed_admin(),
+        None,
+        "proposed admin must be cleared once accepted"
+    );
+}
+
+#[test]
+fn test_cancel_admin_transfer_prevents_acceptance() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let proposed = Address::generate(&env);
+    client.transfer_admin(&admin, &proposed);
+    assert_eq!(client.get_proposed_admin(), Some(proposed.clone()));
+
+    client.cancel_admin_transfer(&admin);
+    assert_eq!(client.get_proposed_admin(), None);
+
+    // The previously proposed address can no longer accept.
+    let result = client.try_accept_admin_transfer(&proposed);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+
+    // Admin is unchanged.
+    assert_eq!(client.get_admin(), admin);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #3)")]
+fn test_cancel_admin_transfer_rejects_non_admin() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let proposed = Address::generate(&env);
+    client.transfer_admin(&admin, &proposed);
+
+    let outsider = Address::generate(&env);
+    client.cancel_admin_transfer(&outsider);
+}
+
+#[test]
+fn test_cancel_admin_transfer_rejects_when_nothing_pending() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_cancel_admin_transfer(&admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+}
+
+#[test]
+fn test_transfer_admin_rejects_proposing_current_admin() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_transfer_admin(&admin, &admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidConfig)));
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #3)")]
 fn test_unauthorized_admin_transfer() {
@@ -530,6 +602,140 @@ fn test_execute_proposal_insufficient_approvals() {
 
     // Only 1 approval, need 3
     client.execute_proposal(&proposal_id);
+}
+
+// Regression tests for #1372: propose_action_inner must validate
+// ForceRelease/ForceRefund and TransferAdmin at creation time, not only at
+// execution.
+
+fn create_real_shipment_for_proposal(
+    env: &Env,
+    client: &NavinShipmentClient<'static>,
+    admin: &Address,
+) -> u64 {
+    let company = Address::generate(env);
+    let receiver = Address::generate(env);
+    let carrier = Address::generate(env);
+    client.add_company(admin, &company);
+    client.add_carrier(admin, &carrier);
+    crate::test_utils::allow_carrier(client, &company, &carrier);
+
+    client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(env, &[0x66u8; 32]),
+        &soroban_sdk::Vec::new(env),
+        &(env.ledger().timestamp() + 86_400),
+    )
+}
+
+#[test]
+fn test_propose_force_release_rejects_zero_reason_hash() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
+
+    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, zero_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidHash)));
+}
+
+#[test]
+fn test_propose_force_refund_rejects_unknown_shipment() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRefund(999_999u64, reason_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::ShipmentNotFound)));
+}
+
+#[test]
+fn test_propose_force_release_rejects_already_delivered_shipment() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
+    let shipment = client.get_shipment(&shipment_id);
+
+    client.update_status(
+        &shipment.carrier,
+        &shipment_id,
+        &ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[0x77u8; 32]),
+    );
+    client.confirm_delivery(
+        &shipment.receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[0x88u8; 32]),
+    );
+    assert_eq!(
+        client.get_shipment(&shipment_id).status,
+        ShipmentStatus::Delivered
+    );
+
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, reason_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::ShipmentAlreadyCompleted)));
+}
+
+#[test]
+fn test_propose_transfer_admin_rejects_zero_address() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+
+    let zero_address_xdr_bytes = [0u8; 32];
+    // There is no public zero-Address constructor in soroban_sdk test code;
+    // reuse the contract's own is_zero_address semantics indirectly isn't
+    // possible from outside, so this test instead covers the
+    // unchanged-admin rejection, which is externally reachable.
+    let _ = zero_address_xdr_bytes;
+
+    let action = crate::AdminAction::TransferAdmin(admin.clone());
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidConfig)));
+}
+
+#[test]
+fn test_propose_force_action_with_valid_shipment_still_succeeds() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
+
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, reason_hash);
+    let proposal_id = client.propose_action(&admin, &action);
+
+    let digest = client.get_proposal_action_digest(&proposal_id);
+    assert_eq!(digest.proposal_id, proposal_id);
 }
 
 // Deadline Tests

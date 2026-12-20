@@ -591,6 +591,22 @@ pub fn emit_carrier_handoff(
     );
 }
 
+/// Emits a `shipment_dependency_added` event when a company chains a
+/// shipment behind a prerequisite via `add_shipment_dependency`.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_shipment_dependency_added(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+    company: &Address,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::SHIPMENT_DEPENDENCY_ADDED),),
+        (dependent_id, prereq_id, company.clone()),
+    );
+}
+
 /// Emits a `condition_breach` event when a carrier detects an out-of-range sensor reading.
 ///
 /// The full sensor payload remains off-chain; only the `data_hash` is emitted.
@@ -629,6 +645,15 @@ pub fn emit_admin_transferred(env: &Env, old_admin: &Address, new_admin: &Addres
     env.events().publish(
         (Symbol::new(env, crate::event_topics::ADMIN_TRANSFERRED),),
         (old_admin.clone(), new_admin.clone()),
+    );
+}
+
+/// Emits an `admin_transfer_cancelled` event when the current admin cancels a
+/// pending admin role transfer before it is accepted.
+pub fn emit_admin_transfer_cancelled(env: &Env, admin: &Address, cancelled_proposed_admin: &Address) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::ADMIN_TRANSFER_CANCELLED),),
+        (admin.clone(), cancelled_proposed_admin.clone()),
     );
 }
 

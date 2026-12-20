@@ -5961,8 +5961,62 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        // #1371 — proposing the current admin as the new admin is a no-op
+        // that would still let anyone "accept" a transfer that changes
+        // nothing; reject it outright.
+        if new_admin == admin {
+            return Err(NavinError::InvalidConfig);
+        }
+
         storage::set_proposed_admin(&env, &new_admin);
         events::emit_admin_proposed(&env, &admin, &new_admin);
+
+        Ok(())
+    }
+
+    /// Read the currently pending proposed admin, if any.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    ///
+    /// # Returns
+    /// * `Ok(Some(address))` - If a transfer is pending.
+    /// * `Ok(None)` - If no transfer is pending (never proposed, already
+    ///   accepted, or cancelled).
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    pub fn get_proposed_admin(env: Env) -> Result<Option<Address>, NavinError> {
+        require_initialized(&env)?;
+        Ok(storage::get_proposed_admin(&env))
+    }
+
+    /// Cancel a pending admin role transfer. Only the current admin can call
+    /// this. Intended for withdrawing a transfer proposed to the wrong
+    /// address, or one whose proposed address may have been compromised
+    /// before it was accepted.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `admin` - Current administrator address.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::Unauthorized` - If caller is not the current admin.
+    /// * `NavinError::Unauthorized` - If no transfer is currently pending.
+    pub fn cancel_admin_transfer(env: Env, admin: Address) -> Result<(), NavinError> {
+        require_initialized(&env)?;
+        require_not_paused(&env)?;
+        admin.require_auth();
+
+        if storage::get_admin(&env) != admin {
+            return Err(NavinError::Unauthorized);
+        }
+
+        let proposed = storage::get_proposed_admin(&env).ok_or(NavinError::Unauthorized)?;
+
+        storage::clear_proposed_admin(&env);
+        events::emit_admin_transfer_cancelled(&env, &admin, &proposed);
 
         Ok(())
     }
