@@ -31,6 +31,7 @@
    - [escrow_frozen](#escrow_frozen)
 6. [Carrier Events](#carrier-events)
    - [carrier_handoff](#carrier_handoff)
+   - [shipment_dependency_added](#shipment_dependency_added)
    - [condition_breach](#condition_breach)
    - [carrier_breach](#carrier_breach)
    - [carrier_dispute_loss](#carrier_dispute_loss)
@@ -50,6 +51,7 @@
 8. [Admin Events](#admin-events)
    - [admin_proposed](#admin_proposed)
    - [admin_transferred](#admin_transferred)
+   - [admin_transfer_cancelled](#admin_transfer_cancelled)
    - [contract_upgraded](#contract_upgraded)
    - [migration_reported](#migration_reported)
    - [contract_paused](#contract_paused)
@@ -273,19 +275,21 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `status_updated`       | Lifecycle | `update_status`                                                               |
 | `milestone_recorded`   | Lifecycle | `record_milestone`, `carrier_handoff`                                         |
 | `delivery_success`     | Lifecycle | `confirm_delivery`                                                            |
-| `shipment_cancelled`   | Lifecycle | `cancel_shipment`                                                             |
+| `shipment_cancelled`   | Lifecycle | `cancel_shipment`, `refund_escrow` (when it moves a `Created` shipment to `Cancelled`) |
 | `shipment_expired`     | Lifecycle | `expire_shipment`                                                             |
 | `escrow_deposited`     | Escrow    | `deposit_escrow`                                                              |
 | `escrow_released`      | Escrow    | `confirm_delivery`, `cancel_shipment`, `resolve_dispute`, `multi_sig_execute` |
 | `escrow_refunded`      | Escrow    | `cancel_shipment`, `resolve_dispute`, `expire_shipment`, `multi_sig_execute`  |
 | `proof_mint_failed`    | Escrow    | Final settlement — see [proof_mint_failed](#proof_mint_failed)                |
 | `carrier_handoff`      | Carrier   | `carrier_handoff`                                                             |
+| `shipment_dependency_added` | Lifecycle | `add_shipment_dependency`                                                |
 | `condition_breach`     | Carrier   | `report_condition_breach`                                                     |
 | `carrier_breach`       | Carrier   | `report_condition_breach`                                                     |
 | `carrier_dispute_loss` | Carrier   | `resolve_dispute`                                                             |
 | `dispute_raised`       | Dispute   | `raise_dispute`                                                               |
 | `admin_proposed`       | Admin     | `propose_admin`                                                               |
 | `admin_transferred`    | Admin     | `accept_admin`, `multi_sig_execute`                                           |
+| `admin_transfer_cancelled` | Admin | `cancel_admin_transfer`                                                      |
 | `contract_upgraded`    | Admin     | `upgrade_contract`, `multi_sig_execute`                                       |
 | `migration_reported`   | Admin     | `upgrade`                                                                      |
 | `contract_paused`      | Admin     | `pause`                                                                         |
@@ -457,7 +461,7 @@ Emitted when the receiver confirms that a shipment has been successfully deliver
 Emitted when a company or admin cancels a shipment.
 
 **Topic:** `"shipment_cancelled"`
-**Emitted by:** `cancel_shipment`
+**Emitted by:** `cancel_shipment`, `refund_escrow` (when it is what transitions a `Created` shipment to `Cancelled` — not emitted again if the shipment was already `Cancelled`)
 **Caller role:** Company (own shipments) or Admin
 
 | #   | Field         | Soroban Type     | Description                                                       |
@@ -613,6 +617,26 @@ Emitted when custody of a shipment is transferred between carriers.
 
 ---
 
+## Shipment Dependency Events
+
+### `shipment_dependency_added`
+
+Emitted when a company chains a shipment behind a prerequisite via `add_shipment_dependency`. Once added, `dependent_id` cannot advance to `InTransit` until `prereq_id` reaches `Delivered`.
+
+**Topic:** `"shipment_dependency_added"`
+**Emitted by:** `add_shipment_dependency`
+**Caller role:** Company (must own both shipments)
+
+| #   | Field          | Soroban Type | Description                                   |
+| --- | -------------- | ------------ | ---------------------------------------------- |
+| 1   | `dependent_id` | `u64`        | The shipment that is now gated                 |
+| 2   | `prereq_id`    | `u64`        | The shipment that must reach `Delivered` first |
+| 3   | `company`      | `Address`    | Company that added the dependency              |
+
+**Backend action:** Record the dependency edge so the gating relationship is queryable off-chain too (the on-chain getter is `get_shipment_prerequisites`).
+
+---
+
 ### `condition_breach`
 
 Emitted when a carrier detects an out-of-range sensor reading. The full sensor payload remains off-chain; only the hash is emitted.
@@ -730,6 +754,23 @@ Emitted when the proposed admin accepts the role (completing the two-step handov
 | 2   | `new_admin` | `Address`    | Newly confirmed admin address |
 
 **Backend action:** Update admin record and invalidate any pending proposals from the old admin.
+
+---
+
+### `admin_transfer_cancelled`
+
+Emitted when the current admin withdraws a pending admin role transfer before it is accepted — e.g. because it was proposed to the wrong address, or the proposed address may have been compromised.
+
+**Topic:** `"admin_transfer_cancelled"`
+**Emitted by:** `cancel_admin_transfer`
+**Caller role:** Admin
+
+| #   | Field                       | Soroban Type | Description                                  |
+| --- | --------------------------- | ------------ | --------------------------------------------- |
+| 1   | `admin`                     | `Address`    | Admin that cancelled the transfer              |
+| 2   | `cancelled_proposed_admin`  | `Address`    | The proposed admin address that is no longer pending |
+
+**Backend action:** Clear any record of the pending admin transfer.
 
 ---
 

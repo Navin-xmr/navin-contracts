@@ -5230,6 +5230,16 @@ impl NavinShipment {
                 return Err(NavinError::InsufficientFunds);
             }
 
+            // #1373 — settle_escrow moves a Created shipment to Cancelled,
+            // but only the status-transition emitters (cancel_shipment,
+            // force_cancel_shipment, check_deadline, RefundToCompany) also
+            // emit shipment_cancelled. Capture the pre-settlement status so
+            // we emit it once here too, but only when this call is what
+            // actually caused the Created -> Cancelled transition — not
+            // when the shipment was already Cancelled and only its escrow
+            // is being refunded.
+            let was_already_cancelled = shipment.status == ShipmentStatus::Cancelled;
+
             let destination = shipment.sender.clone();
             settle_escrow(
                 &env,
@@ -5238,6 +5248,16 @@ impl NavinShipment {
                 SettlementOperation::Refund,
                 ShipmentStatus::Cancelled,
             )?;
+
+            if !was_already_cancelled {
+                let empty_reason_hash = BytesN::from_array(&env, &[0u8; 32]);
+                events::emit_shipment_cancelled(
+                    &env,
+                    shipment_id,
+                    &caller,
+                    &empty_reason_hash,
+                );
+            }
 
             Ok(())
         })
