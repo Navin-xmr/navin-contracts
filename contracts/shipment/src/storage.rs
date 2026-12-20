@@ -2176,6 +2176,9 @@ pub fn set_proposal_salt_used(env: &Env, salt: &BytesN<32>, proposal_id: u64, ex
 
 // ============= Shipment Dependency Storage Functions =============
 
+/// Maximum number of prerequisite shipments a single dependent may have.
+pub const MAX_SHIPMENT_DEPENDENCIES: u32 = 10;
+
 /// Get the prerequisite IDs for a dependent shipment.
 pub fn get_shipment_dependents(env: &Env, dependent_id: u64) -> Vec<u64> {
     env.storage()
@@ -2184,17 +2187,39 @@ pub fn get_shipment_dependents(env: &Env, dependent_id: u64) -> Vec<u64> {
         .unwrap_or(Vec::new(env))
 }
 
-/// Add a prerequisite for a dependent shipment and return the updated list.
-pub fn set_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) {
+/// Add a prerequisite for a dependent shipment, rejecting duplicates and cap overflow.
+pub fn set_shipment_dependency(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+) -> Result<(), crate::errors::NavinError> {
     let mut prereqs: Vec<u64> = env
         .storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
         .unwrap_or(Vec::new(env));
+
+    for i in 0..prereqs.len() {
+        if prereqs.get(i).unwrap() == prereq_id {
+            return Err(crate::errors::NavinError::DuplicateDependency);
+        }
+    }
+
+    if prereqs.len() >= MAX_SHIPMENT_DEPENDENCIES {
+        return Err(crate::errors::NavinError::DependencyLimitExceeded);
+    }
+
     prereqs.push_back(prereq_id);
-    env.storage()
-        .persistent()
-        .set(&DataKey::ShipmentDependents(dependent_id), &prereqs);
+    let key = DataKey::ShipmentDependents(dependent_id);
+    env.storage().persistent().set(&key, &prereqs);
+
+    let config = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        &key,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    Ok(())
 }
 
 /// Remove the prerequisite list for a dependent shipment from persistent storage.

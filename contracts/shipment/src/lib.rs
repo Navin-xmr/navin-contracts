@@ -205,6 +205,7 @@ mod e2e_test;
 mod stress_test;
 #[cfg(test)]
 mod test_dispute_evidence;
+mod test_shipment_dependencies;
 
 #[cfg(test)]
 mod test_instance_storage_bounded;
@@ -1028,6 +1029,8 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), NavinError> {
     Ok(())
 }
 
+const MAX_DEPENDENCY_GRAPH_VISITS: u32 = 64;
+
 fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> bool {
     let mut visited = soroban_sdk::Vec::new(env);
     let mut stack = soroban_sdk::Vec::new(env);
@@ -1047,6 +1050,11 @@ fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> 
         }
         if already_visited {
             continue;
+        }
+
+        if visited.len() >= MAX_DEPENDENCY_GRAPH_VISITS {
+            // Bound traversal; treat as cycle to avoid unbounded work.
+            return true;
         }
         visited.push_back(current);
 
@@ -6132,11 +6140,16 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        // Dependencies are only meaningful while the shipment is still being prepared.
+        if dependent.status != ShipmentStatus::Created {
+            return Err(NavinError::InvalidStatus);
+        }
+
         if would_create_cycle(&env, dependent_id, prereq_id) {
             return Err(NavinError::CircularDependency);
         }
 
-        storage::set_shipment_dependency(&env, dependent_id, prereq_id);
+        storage::set_shipment_dependency(&env, dependent_id, prereq_id)?;
         Ok(())
     }
 
