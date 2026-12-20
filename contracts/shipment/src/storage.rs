@@ -2177,7 +2177,7 @@ pub fn set_proposal_salt_used(env: &Env, salt: &BytesN<32>, proposal_id: u64, ex
 // ============= Shipment Dependency Storage Functions =============
 
 /// Get the prerequisite IDs for a dependent shipment.
-pub fn get_shipment_dependents(env: &Env, dependent_id: u64) -> Vec<u64> {
+pub fn get_shipment_prerequisites(env: &Env, dependent_id: u64) -> Vec<u64> {
     env.storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
