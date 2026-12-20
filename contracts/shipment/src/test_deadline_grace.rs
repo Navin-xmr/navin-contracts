@@ -76,6 +76,13 @@ mod tests {
         client.update_config(admin, &cfg);
     }
 
+    /// Helper: configure the deadline warning window.
+    fn set_warning_window(client: &NavinShipmentClient<'static>, admin: &Address, seconds: u64) {
+        let mut cfg = client.get_contract_config();
+        cfg.deadline_warning_seconds = seconds;
+        client.update_config(admin, &cfg);
+    }
+
     // ── Zero grace (default) ──────────────────────────────────────────────────
 
     /// Default config: deadline_grace_seconds = 0.
@@ -257,12 +264,14 @@ mod tests {
         let (env, client, admin) = setup();
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
-        let grace = 300u64;
+        let warning_window = 300u64;
         let data_hash = BytesN::from_array(&env, &[0x09u8; 32]);
         let id = create_with_deadline(&env, &client, &admin, 0x09, deadline);
-        set_grace(&client, &admin, grace);
+        // Grace is independent; keep it zero to prove warning does not depend on it.
+        set_grace(&client, &admin, 0);
+        set_warning_window(&client, &admin, warning_window);
 
-        test_utils::set_ledger_time(&env, deadline - grace);
+        test_utils::set_ledger_time(&env, deadline - warning_window);
         env.events().all();
 
         // A caller other than the sender, carrier, or admin may crank it.
@@ -304,7 +313,7 @@ mod tests {
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
         let id = create_with_deadline(&env, &client, &admin, 0x07, deadline);
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
 
         // Explicitly ignore a zero hash supplied by an untrusted caller.
@@ -351,7 +360,7 @@ mod tests {
         client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &data_hash);
         assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Delivered);
 
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
         env.events().all();
 
@@ -370,7 +379,7 @@ mod tests {
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
         let id = create_with_deadline(&env, &client, &admin, 0x0c, deadline);
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
         client.pause(&admin);
 
@@ -379,6 +388,59 @@ mod tests {
             matches!(result, Err(Ok(crate::NavinError::ContractPaused))),
             "check_deadline_warning must be blocked while paused"
         );
+    }
+
+    /// With the default config (warning window = 24h, grace = 0) a warning is
+    /// emitted once inside the warning window.
+    #[test]
+    fn default_config_emits_warning_inside_window() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 200_000;
+        let id = create_with_deadline(&env, &client, &admin, 0xA1, deadline);
+        let cfg = client.get_contract_config();
+        assert_eq!(cfg.deadline_grace_seconds, 0);
+        assert_eq!(cfg.deadline_warning_seconds, 86_400);
+
+        // Just inside the default 24h warning window.
+        test_utils::set_ledger_time(&env, deadline - cfg.deadline_warning_seconds);
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA1u8; 32]));
+        assert_eq!(env.events().all().len(), 2, "sender and carrier must be warned");
+    }
+
+    /// Changing grace does not change when the warning fires, and changing the
+    /// warning window does not change expiry.
+    #[test]
+    fn warning_window_and_grace_are_independent() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 10_000;
+        let id = create_with_deadline(&env, &client, &admin, 0xA2, deadline);
+
+        let mut cfg = client.get_contract_config();
+        cfg.deadline_grace_seconds = 500; // would have driven old warning logic
+        cfg.deadline_warning_seconds = 100;
+        client.update_config(&admin, &cfg);
+
+        // Before warning window: no warning (grace=500 must not trigger it).
+        test_utils::set_ledger_time(&env, deadline - 200);
+        env.events().all();
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
+        assert_eq!(env.events().all().len(), 0, "grace must not trigger warning");
+
+        // Inside warning window: warning fires.
+        test_utils::set_ledger_time(&env, deadline - 50);
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
+        assert_eq!(env.events().all().len(), 2, "warning window must trigger warning");
+
+        // Expiry still uses grace (500), not warning window (100).
+        let id2 = create_with_deadline(&env, &client, &admin, 0xA3, deadline);
+        test_utils::set_ledger_time(&env, deadline + 200); // past warning, inside grace
+        let result = client.try_check_deadline(&id2);
+        assert!(result.is_err(), "inside grace window must not expire");
+        test_utils::set_ledger_time(&env, deadline + 500);
+        client.check_deadline(&id2);
+        assert_eq!(client.get_shipment(&id2).status, ShipmentStatus::Cancelled);
     }
 
     // ── Max cap enforcement ───────────────────────────────────────────────────

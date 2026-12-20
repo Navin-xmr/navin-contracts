@@ -6584,7 +6584,7 @@ impl NavinShipment {
     /// Emit the one-time deadline warning when a shipment enters its warning window.
     /// This is permissionless so an indexer or scheduled crank can call it.
     ///
-    /// The warning window is `deadline_grace_seconds` from contract configuration.
+    /// The warning window is `deadline_warning_seconds` from contract configuration.
     /// Calls outside that window are harmless no-ops; repeated calls after the first
     /// warning are also no-ops. Finalized/terminal shipments are skipped, and the
     /// call is rejected while the contract is paused because it writes storage.
@@ -6600,7 +6600,7 @@ impl NavinShipment {
         let _ = data_hash; // caller-supplied hash is intentionally ignored
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         if shipment.finalized
             || matches!(
@@ -6624,8 +6624,8 @@ impl NavinShipment {
         }
 
         let now = env.ledger().timestamp();
-        let grace = config::get_config(&env).deadline_grace_seconds;
-        if now >= shipment.deadline || now.saturating_add(grace) < shipment.deadline {
+        let warning_window = config::get_config(&env).deadline_warning_seconds;
+        if now >= shipment.deadline || now.saturating_add(warning_window) < shipment.deadline {
             return Ok(());
         }
 
