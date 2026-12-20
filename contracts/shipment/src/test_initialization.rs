@@ -58,12 +58,6 @@ fn test_admin_is_stored_correctly() {
 }
 
 #[test]
-fn test_scaffold() {
-    let env = Env::default();
-    let _client = NavinShipmentClient::new(&env, &env.register(NavinShipment, ()));
-}
-
-#[test]
 fn test_token_mint_helper_maps_failure() {
     let env = Env::default();
     env.mock_all_auths();
