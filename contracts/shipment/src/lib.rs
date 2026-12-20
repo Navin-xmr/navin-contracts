@@ -6683,11 +6683,8 @@ impl NavinShipment {
             return Err(NavinError::NotExpired);
         }
 
-        match shipment.status {
-            ShipmentStatus::Delivered | ShipmentStatus::Disputed | ShipmentStatus::Cancelled => {
-                return Err(NavinError::ShipmentAlreadyCompleted);
-            }
-            _ => {}
+        if shipment.status.is_terminal() || shipment.status == ShipmentStatus::Disputed {
+            return Err(NavinError::ShipmentAlreadyCompleted);
         }
 
         let escrow_amount = shipment.escrow_amount;
