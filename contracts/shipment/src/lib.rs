@@ -5604,6 +5604,8 @@ impl NavinShipment {
     /// * `NavinError::Unauthorized` - If current_carrier is not the assigned carrier.
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     /// * `NavinError::ShipmentAlreadyCompleted` - If shipment is Delivered, Disputed, or Cancelled.
+    /// * `NavinError::InvalidShipmentParticipants` - If new_carrier is the shipment's sender,
+    ///   receiver, or current carrier (handoffs must keep sender/receiver/carrier distinct).
     ///
     /// # Examples
     /// ```rust
@@ -5638,6 +5640,20 @@ impl NavinShipment {
         }
         if storage::is_carrier_suspended(&env, &new_carrier) {
             return Err(NavinError::CarrierSuspended);
+        }
+
+        // #1367 — create_shipment requires sender, receiver and carrier to be
+        // three distinct addresses, but handoff_shipment never re-checked
+        // that invariant against the new carrier. A whitelisted carrier could
+        // be handed a shipment it is also the sender or receiver of, then
+        // confirm its own delivery and collect the escrow as carrier. A
+        // handoff to the current carrier is also rejected: it changes
+        // nothing but still bumps the nonce and emits events.
+        if new_carrier == shipment.sender || new_carrier == shipment.receiver {
+            return Err(NavinError::InvalidShipmentParticipants);
+        }
+        if new_carrier == shipment.carrier {
+            return Err(NavinError::InvalidShipmentParticipants);
         }
 
         // Validate hash before storage
