@@ -602,32 +602,72 @@ pub fn set_shipment(env: &Env, shipment: &Shipment) {
 }
 
 /// Get the bounded metadata map for a shipment, refreshing its TTL if present.
+///
+/// Reads from the persistent `DataKey::ShipmentMetadata(shipment_id)` key — the
+/// same key used by TTL extension and terminal cleanup — and returns an empty
+/// map when nothing has been stored yet.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `Map<Symbol, Symbol>` - The stored metadata map, or an empty map.
+///
+/// # Examples
+/// ```rust
+/// // let metadata = storage::get_shipment_metadata(&env, 1);
+/// ```
 pub fn get_shipment_metadata(env: &Env, shipment_id: u64) -> Map<Symbol, Symbol> {
     let key = DataKey::ShipmentMetadata(shipment_id);
     if env.storage().persistent().has(&key) {
         let config = crate::config::get_config(env);
-        env.storage().persistent().extend_ttl(
-            &key,
+        let (threshold, extend_to) = clamp_ttl(
+            env,
             config.shipment_ttl_threshold,
             config.shipment_ttl_extension,
         );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, threshold, extend_to);
     }
     env.storage()
         .persistent()
         .get(&key)
-        .unwrap_or(Map::new(env))
+        .unwrap_or_else(|| Map::new(env))
 }
 
 /// Persist the bounded metadata map for a shipment and extend its TTL.
+///
+/// Writes to the persistent `DataKey::ShipmentMetadata(shipment_id)` key so the
+/// entry shares the TTL window and cleanup path of the rest of the shipment's
+/// data. Overwriting an existing entry is always allowed; the metadata limit is
+/// enforced by the entrypoints, not here.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `metadata` - The metadata map to store.
+///
+/// # Returns
+/// No return value.
+///
+/// # Examples
+/// ```rust
+/// // storage::set_shipment_metadata(&env, 1, &metadata);
+/// ```
 pub fn set_shipment_metadata(env: &Env, shipment_id: u64, metadata: &Map<Symbol, Symbol>) {
     let key = DataKey::ShipmentMetadata(shipment_id);
     env.storage().persistent().set(&key, metadata);
     let config = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        &key,
+    let (threshold, extend_to) = clamp_ttl(
+        env,
         config.shipment_ttl_threshold,
         config.shipment_ttl_extension,
     );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
 }
 
 // ============= Archived Shipment (Temporary Storage) =============
@@ -2544,6 +2584,51 @@ mod tests {
                 .persistent()
                 .has(&DataKey::LastStatusUpdate(shipment_id)));
             assert_eq!(get_last_status_update(&env, shipment_id), Some(42));
+        });
+    }
+
+    #[test]
+    fn shipment_metadata_round_trip_uses_persistent_key() {
+        let (env, contract_id) = with_contract_env();
+        let shipment_id = 42u64;
+
+        env.as_contract(&contract_id, || {
+            // Nothing stored yet -> empty map.
+            assert_eq!(get_shipment_metadata(&env, shipment_id).len(), 0);
+
+            let mut metadata = Map::new(&env);
+            metadata.set(Symbol::new(&env, "temp"), Symbol::new(&env, "cold"));
+            metadata.set(Symbol::new(&env, "fragile"), Symbol::new(&env, "yes"));
+
+            set_shipment_metadata(&env, shipment_id, &metadata);
+
+            // Stored under the same key the TTL/cleanup code uses.
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::ShipmentMetadata(shipment_id)));
+
+            let stored = get_shipment_metadata(&env, shipment_id);
+            assert_eq!(stored.len(), 2);
+            assert_eq!(
+                stored.get(Symbol::new(&env, "temp")),
+                Some(Symbol::new(&env, "cold"))
+            );
+            assert_eq!(
+                stored.get(Symbol::new(&env, "fragile")),
+                Some(Symbol::new(&env, "yes"))
+            );
+
+            // Overwriting an existing entry succeeds.
+            let mut updated = Map::new(&env);
+            updated.set(Symbol::new(&env, "temp"), Symbol::new(&env, "warm"));
+            set_shipment_metadata(&env, shipment_id, &updated);
+            let stored = get_shipment_metadata(&env, shipment_id);
+            assert_eq!(stored.len(), 1);
+            assert_eq!(
+                stored.get(Symbol::new(&env, "temp")),
+                Some(Symbol::new(&env, "warm"))
+            );
         });
     }
 

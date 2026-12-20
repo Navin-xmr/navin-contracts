@@ -352,6 +352,59 @@ pub(crate) fn persist_shipment(env: &Env, shipment: &Shipment) -> Result<(), Nav
     Ok(())
 }
 
+/// Shared dispute-opening helper used by every path that can move a shipment
+/// into `ShipmentStatus::Disputed` (`update_status`, `raise_dispute` and
+/// `report_condition_breach`).
+///
+/// Kept at module scope rather than inside the contract `impl` so it is a
+/// plain free function: it is not a contract entrypoint and cannot be invoked
+/// directly by external callers.
+fn open_dispute(
+    env: &Env,
+    mut shipment: Shipment,
+    caller: &Address,
+    data_hash: &BytesN<32>,
+) -> Result<(), NavinError> {
+    let old_status = shipment.status.clone();
+    shipment.status = ShipmentStatus::Disputed;
+    shipment.data_hash = data_hash.clone();
+    shipment.updated_at = env.ledger().timestamp();
+
+    if old_status != ShipmentStatus::Disputed {
+        storage::decrement_status_count(env, &old_status);
+        storage::increment_status_count(env, &ShipmentStatus::Disputed);
+    }
+
+    persist_shipment(env, &shipment)?;
+    storage::set_escrow_freeze_reason(env, shipment.id, &EscrowFreezeReason::Dispute);
+    extend_shipment_ttl(env, shipment.id);
+
+    events::emit_status_updated(env, shipment.id, &ShipmentStatus::Disputed, data_hash, caller);
+    events::emit_notification(
+        env,
+        &shipment.sender,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+    events::emit_notification(
+        env,
+        &shipment.receiver,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+    events::emit_notification(
+        env,
+        &shipment.carrier,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+
+    Ok(())
+}
+
 /// Reject a Symbol that is empty or whitespace-only (Soroban equivalent).
 ///
 /// In the Soroban SDK, `Symbol` permits only `[a-zA-Z0-9_]` characters, so
@@ -3400,7 +3453,7 @@ impl NavinShipment {
             storage::increment_status_count(&env, &new_status);
             finalize_if_settled(&env, &mut shipment);
 
-            Self::open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
+            open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
 
             storage::set_last_status_update(&env, shipment_id, env.ledger().timestamp());
             storage::append_status_hash(&env, shipment_id, &new_status, &data_hash, &caller);

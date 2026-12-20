@@ -14,7 +14,15 @@ mod storage;
 
 pub use errors::NftError;
 
-/// Maximum number of entries accepted by the batch NFT operations.
+/// Maximum number of entries accepted by the batch NFT operations
+/// (`mint_batch` and `burn_batch`).
+///
+/// Chosen as 100 because each batch entry writes several persistent keys
+/// (owner, owner token list, owner token count, token TTLs) and emits an
+/// event, so the Soroban per-invocation resource budget is the practical
+/// ceiling. 100 keeps a full batch comfortably within the CPU/read-write
+/// limits while still amortising the per-call overhead for bulk minting and
+/// burning; larger batches must be split by the caller.
 pub const MAX_BATCH_SIZE: u32 = 100;
 
 #[cfg(any(test, feature = "testutils"))]
