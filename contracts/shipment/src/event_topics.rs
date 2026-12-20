@@ -558,7 +558,11 @@ mod tests {
             "ALL_TOPICS and the pinned values list must stay in sync"
         );
         for (topic, value) in ALL_TOPICS.iter().zip(expected) {
-            assert_eq!(topic, value, "Topic value changed: '{}' != '{}'", topic, value);
+            assert_eq!(
+                topic, value,
+                "Topic value changed: '{}' != '{}'",
+                topic, value
+            );
         }
     }
 

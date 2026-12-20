@@ -84,7 +84,10 @@ fn pause_sets_paused_flag_and_unpause_clears_it() {
     client.pause(&admin);
     assert!(client.is_paused(), "contract must be paused after pause()");
     client.unpause(&admin);
-    assert!(!client.is_paused(), "contract must be unpaused after unpause()");
+    assert!(
+        !client.is_paused(),
+        "contract must be unpaused after unpause()"
+    );
 }
 
 #[test]
@@ -159,8 +162,14 @@ fn test_per_token_ttl_extended_on_access() {
 
     // All keys should exist and have positive TTL
     assert!(initial_owner_ttl > 0, "Owner key must have positive TTL");
-    assert!(initial_metadata_ttl > 0, "MetadataUri key must have positive TTL");
-    assert!(initial_burn_ttl > 0, "BurnApproved key must have positive TTL");
+    assert!(
+        initial_metadata_ttl > 0,
+        "MetadataUri key must have positive TTL"
+    );
+    assert!(
+        initial_burn_ttl > 0,
+        "BurnApproved key must have positive TTL"
+    );
 
     // Advance ledger to reduce TTL below threshold
     env.ledger().with_mut(|ledger| {
