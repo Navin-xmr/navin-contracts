@@ -2735,7 +2735,44 @@ pub fn get_evidence_count(env: &Env, shipment_id: u64) -> u32 {
         .unwrap_or(0)
 }
 
+/// Read the number of evidence entries submitted by a specific party for a shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `submitter` - The address of the party submitting evidence.
+///
+/// # Returns
+/// * `u32` - The per-party evidence count, or `0` if none has been recorded by this party.
+pub fn get_evidence_count_by(env: &Env, shipment_id: u64, submitter: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DisputeKey::EvidenceCountBy(shipment_id, submitter.clone()))
+        .unwrap_or(0)
+}
+
+/// Check whether a specific submitter has already submitted a given evidence hash.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `submitter` - The address of the party submitting evidence.
+/// * `hash` - The SHA-256 hash of the evidence document.
+///
+/// # Returns
+/// * `bool` - `true` if the submitter has already submitted this hash.
+pub fn has_submitted_evidence(
+    env: &Env,
+    shipment_id: u64,
+    submitter: &Address,
+    hash: &BytesN<32>,
+) -> bool {
+    let key = DisputeKey::EvidenceSeen(shipment_id, submitter.clone(), hash.clone());
+    env.storage().persistent().get(&key).unwrap_or(false)
+}
+
 /// Append one evidence hash to a shipment's dispute and return its index.
+/// Now tracks per-party evidence counts and duplicate submissions.
 ///
 /// Callers are responsible for enforcing the per-dispute cap before calling
 /// this; the counter saturates rather than wrapping so a full slot can never
@@ -2744,19 +2781,69 @@ pub fn get_evidence_count(env: &Env, shipment_id: u64) -> u32 {
 /// # Arguments
 /// * `env` - The execution environment.
 /// * `shipment_id` - The ID of the shipment.
+/// * `submitter` - The address of the party submitting evidence.
 /// * `evidence_hash` - SHA-256 hash of the off-chain evidence document.
 ///
 /// # Returns
 /// * `u32` - The zero-based index the evidence was stored at.
-pub fn append_evidence(env: &Env, shipment_id: u64, evidence_hash: &BytesN<32>) -> u32 {
-    let index = get_evidence_count(env, shipment_id);
+pub fn append_evidence(
+    env: &Env,
+    shipment_id: u64,
+    submitter: &Address,
+    evidence_hash: &BytesN<32>,
+) -> u32 {
+    // Bump the total evidence count.
+    let total_count = get_evidence_count(env, shipment_id);
+    env.storage().persistent().set(
+        &DisputeKey::EvidenceCount(shipment_id),
+        &(total_count.saturating_add(1)),
+    );
+
+    // Bump the per-party evidence count.
+    let per_party_count = get_evidence_count_by(env, shipment_id, submitter);
+    env.storage().persistent().set(
+        &DisputeKey::EvidenceCountBy(shipment_id, submitter.clone()),
+        &(per_party_count.saturating_add(1)),
+    );
+
+    // Mark this hash as seen for this submitter (O(1) duplicate check).
+    let seen_key = DisputeKey::EvidenceSeen(shipment_id, submitter.clone(), evidence_hash.clone());
+    env.storage().persistent().set(&seen_key, &1);
+
+    // Extend TTL for the new persistent entries using the shipment TTL config.
+    let config = crate::config::get_config(env);
+    let threshold = config.shipment_ttl_threshold;
+    let extend_to = config.shipment_ttl_extension;
+
+    // Extend TTL for the total evidence count.
+    let count_key = DisputeKey::EvidenceCount(shipment_id);
+    if env.storage().persistent().has(&count_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, threshold, extend_to);
+    }
+
+    // Extend TTL for the per-party count key.
+    let by_key = DisputeKey::EvidenceCountBy(shipment_id, submitter.clone());
+    if env.storage().persistent().has(&by_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&by_key, threshold, extend_to);
+    }
+
+    // Extend TTL for the per-party seen marker.
+    if env.storage().persistent().has(&seen_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&seen_key, threshold, extend_to);
+    }
+
+    // Store the evidence hash at the next index.
+    let index = total_count;
     env.storage()
         .persistent()
         .set(&DisputeKey::Evidence(shipment_id, index), evidence_hash);
-    env.storage().persistent().set(
-        &DisputeKey::EvidenceCount(shipment_id),
-        &index.saturating_add(1),
-    );
+
     index
 }
 

@@ -290,6 +290,9 @@ pub const PROPOSAL_DIGEST: &str = "proposal_digest";
 pub const CONFIG_UPDATED: &str = "config_updated";
 pub const QUOTA_SET: &str = "quota_set";
 
+/// Emitted when shipment metadata is updated.
+pub const METADATA_UPDATED: &str = "metadata_updated";
+
 /// Every event topic this contract emits. Tests iterate it so a new topic is
 /// checked against the Symbol length limit and `compute_idempotency_key`.
 #[cfg(test)]
@@ -358,6 +361,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     PROPOSAL_DIGEST,
     CONFIG_UPDATED,
     QUOTA_SET,
+    METADATA_UPDATED,
 ];
 
 /// Topics whose hash domain is *not* the shipment default, paired with the
