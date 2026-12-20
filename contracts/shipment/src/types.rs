@@ -166,8 +166,12 @@ pub enum AuditKey {
 pub enum DisputeKey {
     /// Number of evidence entries recorded for a shipment's dispute.
     EvidenceCount(u64),
+    /// Per-party evidence count — (shipment_id, submitter) -> count.
+    EvidenceCountBy(u64, Address),
     /// A single evidence hash — (shipment_id, zero-based index).
     Evidence(u64, u32),
+    /// Per-party duplicate marker — (shipment_id, submitter, hash) -> bool.
+    EvidenceSeen(u64, Address, BytesN<32>),
 }
 
 /// Storage keys for settlement bookkeeping that do not fit in [`DataKey`].
@@ -338,7 +342,7 @@ pub enum EscrowFreezeReason {
 /// let role = Role::Company;
 /// ```
 #[contracttype]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Role {
     /// A registered company that can create shipments.
     Company,
@@ -350,6 +354,14 @@ pub enum Role {
     Operator,
     /// No role assigned.
     Unassigned,
+}
+
+/// Status of a role for an address, combining the role and its suspension state.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleStatus {
+    pub role: Role,
+    pub suspended: bool,
 }
 
 /// Role change actions for RBAC audit trail.

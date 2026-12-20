@@ -1172,6 +1172,25 @@ pub fn emit_evidence_added(
     );
 }
 
+/// Emits a `metadata_updated` event when shipment metadata is updated.
+///
+/// Follows the contract's hash-and-emit model: the metadata key and value
+/// are published as symbols so off-chain consumers can track changes.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_metadata_updated(
+    env: &Env,
+    shipment_id: u64,
+    caller: &Address,
+    key: &Symbol,
+    value: &Symbol,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::METADATA_UPDATED),),
+        (shipment_id, caller.clone(), key.clone(), value.clone()),
+    );
+}
+
 pub fn emit_shipment_archived(env: &Env, shipment_id: u64, timestamp: u64) {
     env.events().publish(
         (Symbol::new(env, "shipment_archived"),),

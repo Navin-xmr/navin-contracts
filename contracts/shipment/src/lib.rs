@@ -352,31 +352,6 @@ pub(crate) fn persist_shipment(env: &Env, shipment: &Shipment) -> Result<(), Nav
     Ok(())
 }
 
-/// Reject a Symbol that is empty or whitespace-only (Soroban equivalent).
-///
-/// In the Soroban SDK, `Symbol` permits only `[a-zA-Z0-9_]` characters, so
-/// literal whitespace cannot be constructed at all. The closest equivalent of
-/// a "whitespace-only" identifier is an empty Symbol, whose XDR encoding is
-/// exactly 8 bytes (4-byte type tag + 4-byte empty-length word). This helper
-/// returns `NavinError::InvalidSymbol` for such inputs and for Symbols that
-/// exceed the 12-character Stellar maximum, giving registration-adjacent paths
-/// a single canonical guard for malformed symbol inputs.
-pub(crate) fn validate_symbol_not_whitespace_only(
-    env: &Env,
-    sym: &Symbol,
-) -> Result<(), NavinError> {
-    let xdr = sym.to_xdr(env);
-    // 8 bytes → 0-character symbol (empty / whitespace-only equivalent).
-    if xdr.len() <= 8 {
-        return Err(NavinError::InvalidSymbol);
-    }
-    // > 20 bytes → more than 12 characters (exceeds Stellar Symbol limit).
-    if xdr.len() > 20 {
-        return Err(NavinError::InvalidSymbol);
-    }
-    Ok(())
-}
-
 pub(crate) fn checked_add_i128(a: i128, b: i128) -> Result<i128, NavinError> {
     a.checked_add(b).ok_or(NavinError::ArithmeticError)
 }
@@ -1136,15 +1111,11 @@ impl NavinShipment {
         require_not_paused(&env)?;
         caller.require_auth();
 
-        // Guard against empty / whitespace-only Symbol inputs before the
-        // length-and-collision validation that follows.
-        validate_symbol_not_whitespace_only(&env, &key)?;
-        validate_symbol_not_whitespace_only(&env, &value)?;
         // Validate metadata symbols for bounded usage before storage
         validation::validate_metadata_symbols(&env, &key, &value)?;
 
         let admin = storage::get_admin(&env);
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         require_not_finalized(&shipment)?;
         // Only sender or admin can set
@@ -1163,8 +1134,14 @@ impl NavinShipment {
                 return Err(NavinError::MetadataLimitExceeded);
             }
         }
-        metadata.set(key, value);
+        metadata.set(key.clone(), value.clone());
         storage::set_shipment_metadata(&env, shipment_id, &metadata);
+
+        // Extend the shipment's TTL when metadata changes.
+        extend_shipment_ttl(&env, shipment_id);
+
+        // Emit event that metadata was updated.
+        events::emit_metadata_updated(&env, shipment_id, &caller, &key, &value);
 
         shipment.updated_at = env.ledger().timestamp();
         shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
@@ -1820,6 +1797,40 @@ impl NavinShipment {
         Ok(storage::get_role(&env, &address).unwrap_or(Role::Unassigned))
     }
 
+    /// Get all roles an address holds and their suspension state.
+    ///
+    /// Returns a vector of `RoleStatus` entries, one for each role the address
+    /// holds. The order of the vector follows the order `Company`, `Carrier`,
+    /// `Guardian`, `Operator`. An address with no roles returns an empty vector.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    ///
+    /// # Examples
+    /// ```rust
+    /// // let roles = contract.get_roles(&env, &address);
+    /// ```
+    pub fn get_roles(env: Env, address: Address) -> Result<Vec<RoleStatus>, NavinError> {
+        require_initialized(&env)?;
+        let mut roles = Vec::new(&env);
+        let roles_order = [Role::Company, Role::Carrier, Role::Guardian, Role::Operator];
+        for role in roles_order.iter() {
+            if storage::has_role(&env, &address, role) {
+                let mut suspended = storage::is_role_suspended(&env, &address, role);
+                if *role == Role::Company {
+                    // Company suspension is separate from role suspension
+                    let company_suspended = storage::is_company_suspended(&env, &address);
+                    suspended = suspended || company_suspended;
+                }
+                roles.push_back(RoleStatus {
+                    role: role.clone(),
+                    suspended,
+                });
+            }
+        }
+        Ok(roles)
+    }
+
     /// Allow admin to grant Company role.
     ///
     /// # Arguments
@@ -2324,13 +2335,22 @@ impl NavinShipment {
         // Same bound style as milestones and breaches: an admin-configurable
         // per-shipment cap on the persistent entries one dispute may create.
         let config = config::get_config(&env);
+        // Per-party limit: each party may submit up to per_party entries,
+        // where per_party = (max_evidence_per_dispute / 3).max(1). The total
+        // cap still binds, so the overall dispute never exceeds max_evidence_per_dispute.
+        let per_party = (config.max_evidence_per_dispute / 3).max(1);
         if storage::get_evidence_count(&env, shipment_id) >= config.max_evidence_per_dispute {
             return Err(NavinError::EvidenceLimitExceeded);
         }
+        if storage::get_evidence_count_by(&env, shipment_id, &caller) >= per_party {
+            return Err(NavinError::EvidenceLimitExceeded);
+        }
+        // A duplicate submission of the same hash from the same party is rejected.
+        if storage::has_submitted_evidence(&env, shipment_id, &caller, &evidence_hash) {
+            return Err(NavinError::EvidenceLimitExceeded);
+        }
 
-        let index = storage::append_evidence(&env, shipment_id, &evidence_hash);
-
-        extend_shipment_ttl(&env, shipment_id);
+        let index = storage::append_evidence(&env, shipment_id, &caller, &evidence_hash);
 
         events::emit_evidence_added(&env, shipment_id, &caller, index, &evidence_hash);
 
@@ -2961,7 +2981,7 @@ impl NavinShipment {
     ///
     /// # Examples
     /// ```rust
-    /// // let shipment = contract.get_shipment(&env, 1);
+    /// // let mut shipment = contract.get_shipment(&env, 1);
     /// ```
     pub fn get_shipment(env: Env, shipment_id: u64) -> Result<Shipment, NavinError> {
         require_initialized(&env)?;
@@ -3000,7 +3020,7 @@ impl NavinShipment {
         if storage::is_shipment_archived(&env, shipment_id) {
             return Err(NavinError::ShipmentAlreadyCompleted);
         }
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         if shipment.status != ShipmentStatus::Delivered
             && shipment.status != ShipmentStatus::Cancelled
@@ -3034,7 +3054,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_creator(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3052,7 +3072,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_receiver(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.receiver)
     }
 
@@ -3067,7 +3087,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of creation.
     pub fn get_shipment_created_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.created_at)
     }
 
@@ -3079,7 +3099,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_sender(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3093,7 +3113,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of the last update.
     pub fn get_shipment_updated_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.updated_at)
     }
 
@@ -3104,7 +3124,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_carrier(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.carrier)
     }
 
@@ -3115,7 +3135,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_status(env: Env, shipment_id: u64) -> Result<ShipmentStatus, NavinError> {
         require_initialized(&env)?;
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         Ok(shipment.status)
     }
@@ -4150,7 +4170,7 @@ impl NavinShipment {
         require_active_carrier(&env, &carrier)?;
 
         // Verify shipment exists and carrier is assigned
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4205,7 +4225,7 @@ impl NavinShipment {
         require_role(&env, &carrier, Role::Carrier)?;
         require_active_carrier(&env, &carrier)?;
 
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4265,7 +4285,7 @@ impl NavinShipment {
         require_active_carrier(&env, &carrier)?;
 
         // Verify shipment exists, carrier is assigned, and status
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4441,7 +4461,7 @@ impl NavinShipment {
         }
 
         // Verify shipment exists, carrier is assigned, and status
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -5742,7 +5762,7 @@ impl NavinShipment {
         // otherwise open a dispute and freeze escrow.
         require_active_carrier(&env, &carrier)?;
 
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -6580,7 +6600,7 @@ impl NavinShipment {
         let _ = data_hash; // caller-supplied hash is intentionally ignored
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         if shipment.finalized
             || matches!(
