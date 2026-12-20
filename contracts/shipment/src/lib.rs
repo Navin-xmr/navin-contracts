@@ -6550,6 +6550,14 @@ impl NavinShipment {
     /// * `admin` - Contract admin executing the configuration.
     /// * `fee_bps` - Fee in basis points (capped at 1000).
     /// * `treasury` - Address where fees will be collected.
+    ///
+    /// # Errors
+    /// * `NavinError::InvalidAmount` - If `fee_bps` exceeds 1000.
+    /// * `NavinError::InvalidAddress` - If `treasury` is the zero address,
+    ///   this contract's own address, or the configured token contract.
+    ///   Fees sent to any of those three are unrecoverable: this contract
+    ///   has no withdrawal entrypoint, and the token contract's balance
+    ///   isn't tracked as anyone's escrow.
     pub fn set_platform_fee(
         env: Env,
         admin: Address,
@@ -6565,7 +6573,10 @@ impl NavinShipment {
             return Err(NavinError::InvalidAmount);
         }
 
-        if is_zero_address(&env, &treasury) {
+        if is_zero_address(&env, &treasury)
+            || treasury == env.current_contract_address()
+            || storage::get_token_contract(&env) == Some(treasury.clone())
+        {
             return Err(NavinError::InvalidAddress);
         }
 
