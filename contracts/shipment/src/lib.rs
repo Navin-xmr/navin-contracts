@@ -1144,7 +1144,7 @@ impl NavinShipment {
         validation::validate_metadata_symbols(&env, &key, &value)?;
 
         let admin = storage::get_admin(&env);
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         require_not_finalized(&shipment)?;
         // Only sender or admin can set
