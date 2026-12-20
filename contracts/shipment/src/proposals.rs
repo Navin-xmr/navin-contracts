@@ -3,6 +3,7 @@
 //! Extracts proposal lifecycle, digestion, and execution helpers out of
 //! `lib.rs` while preserving the exact contract entrypoint signatures and ABI.
 
+use crate::audit;
 use crate::config;
 use crate::events;
 use crate::storage;
@@ -203,10 +204,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             env.deployer().update_current_contract_wasm(wasm_hash);
         }
         AdminAction::TransferAdmin(new_admin) => {
-            let old_admin = storage::get_admin(env);
-            storage::set_admin(env, &new_admin);
-            storage::set_company_role(env, &new_admin);
-            events::emit_admin_transferred(env, &old_admin, &new_admin);
+            audit::complete_admin_transfer(env, &new_admin)?;
         }
         AdminAction::ForceRelease(shipment_id, reason_hash) => {
             // Reason hash is mandatory and must be non-zero for audit trail.

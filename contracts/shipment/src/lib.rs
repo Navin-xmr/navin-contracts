@@ -5977,19 +5977,10 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        let old_admin = storage::get_admin(&env);
-
-        storage::set_admin(&env, &new_admin);
-        storage::clear_proposed_admin(&env);
-
-        // Also update the role for the new admin if it's not already set
-        storage::set_company_role(&env, &new_admin);
-
-        events::emit_admin_transferred(&env, &old_admin, &new_admin);
         // Logged here (not in `transfer_admin`) because the transfer only
         // takes effect once the proposed admin accepts it — logging at
         // proposal time would record transfers that never complete.
-        audit::log_admin_transferred(&env, &old_admin, &new_admin)?;
+        audit::complete_admin_transfer(&env, &new_admin)?;
 
         Ok(())
     }
@@ -6281,10 +6272,7 @@ impl NavinShipment {
                 env.deployer().update_current_contract_wasm(wasm_hash);
             }
             crate::types::AdminAction::TransferAdmin(new_admin) => {
-                let old_admin = storage::get_admin(&env);
-                storage::set_admin(&env, &new_admin);
-                storage::set_company_role(&env, &new_admin);
-                events::emit_admin_transferred(&env, &old_admin, &new_admin);
+                audit::complete_admin_transfer(&env, &new_admin)?;
             }
             crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {
                 // Reason hash is mandatory and must be non-zero for audit trail.
