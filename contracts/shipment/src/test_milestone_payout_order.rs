@@ -515,6 +515,23 @@ fn test_record_milestones_batch_rejects_already_paid() {
     assert_eq!(after.milestones_completed.len(), 1);
 }
 
+/// A payment checkpoint repeated within one batch must fail atomically.
+#[test]
+fn test_record_milestones_batch_rejects_duplicate_payment_checkpoint() {
+    let (env, client, admin) = setup();
+    let (id, _company, carrier) = create_milestone_shipment(&env, &client, &admin);
+
+    let mut milestones = Vec::new(&env);
+    milestones.push_back((symbol_short!("alpha"), data_hash(&env, 0x11)));
+    milestones.push_back((symbol_short!("alpha"), data_hash(&env, 0x12)));
+
+    let result = client.try_record_milestones_batch(&carrier, &id, &milestones);
+    assert_eq!(result, Err(Ok(NavinError::MilestoneAlreadyPaid)));
+
+    let shipment = client.get_shipment(&id);
+    assert_eq!(shipment.milestones_completed.len(), 0);
+}
+
 /// The three entrypoints agree: beta-before-alpha is rejected identically
 /// whether it is attempted through `release_milestone_payment`,
 /// `record_milestone`, or `record_milestones_batch`.
