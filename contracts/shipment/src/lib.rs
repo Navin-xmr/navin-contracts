@@ -5353,6 +5353,14 @@ impl NavinShipment {
         Ok(())
     }
 
+    /// Raise a dispute on a shipment. Callable by the sender, receiver, or carrier.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::Unauthorized` - If caller is not sender, receiver, or carrier.
+    /// * `NavinError::CompanySuspended` - If caller is the sender and the company is suspended.
+    /// * `NavinError::CarrierSuspended` - If caller is the carrier and the carrier is suspended.
+    /// * `NavinError::ShipmentAlreadyCompleted` - If shipment is already Cancelled or Disputed.
     pub fn raise_dispute(
         env: Env,
         caller: Address,
@@ -5378,6 +5386,16 @@ impl NavinShipment {
         // Check for suspension if caller is the sender (company)
         if caller == shipment.sender {
             require_active_company(&env, &caller)?;
+        }
+
+        // #1366 — report_condition_breach already required an active carrier
+        // precisely so a suspended carrier couldn't fabricate a breach to
+        // auto-open a dispute and freeze escrow. raise_dispute let a
+        // suspended carrier reach the exact same outcome directly, since it
+        // only checked the sender's suspension state. Apply the same guard
+        // here when the caller is the shipment's carrier.
+        if caller == shipment.carrier {
+            require_active_carrier(&env, &caller)?;
         }
 
         if shipment.status == ShipmentStatus::Cancelled
