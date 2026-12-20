@@ -108,6 +108,7 @@ pub fn propose_action_inner(
     storage::extend_proposal_ttl(env, proposal_id, expires_at);
 
     events::emit_proposal_digest(env, proposal_id, digest_hash, now);
+    events::emit_proposal_created(env, proposal_id, proposer, action, expires_at);
 
     Ok(proposal_id)
 }
@@ -206,6 +207,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             let old_admin = storage::get_admin(env);
             storage::set_admin(env, &new_admin);
             storage::set_company_role(env, &new_admin);
+            crate::swap_admin_in_multisig_list(env, &old_admin, &new_admin);
             events::emit_admin_transferred(env, &old_admin, &new_admin);
         }
         AdminAction::ForceRelease(shipment_id, reason_hash) => {

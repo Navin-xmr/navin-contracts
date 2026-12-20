@@ -1028,6 +1028,33 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), NavinError> {
     Ok(())
 }
 
+/// #1374 — when the admin role moves (via `accept_admin_transfer` or the
+/// multisig `TransferAdmin` action), swap the outgoing admin's entry in the
+/// multisig signer list for the incoming admin, if the outgoing admin was a
+/// signer at all. Approvals the outgoing admin already gave on proposals
+/// still pending at the time of transfer are left as-is: they were valid
+/// when cast, and re-litigating already-cast approvals risks stalling a
+/// proposal that would otherwise still reach threshold.
+pub(crate) fn swap_admin_in_multisig_list(env: &Env, old_admin: &Address, new_admin: &Address) {
+    let Some(admins) = storage::get_admin_list(env) else {
+        return;
+    };
+    if !admins.contains(old_admin) {
+        return;
+    }
+    let mut updated = soroban_sdk::Vec::new(env);
+    for a in admins.iter() {
+        if &a == old_admin {
+            if !updated.contains(new_admin) {
+                updated.push_back(new_admin.clone());
+            }
+        } else {
+            updated.push_back(a);
+        }
+    }
+    storage::set_admin_list(env, &updated);
+}
+
 fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> bool {
     let mut visited = soroban_sdk::Vec::new(env);
     let mut stack = soroban_sdk::Vec::new(env);
@@ -5970,6 +5997,7 @@ impl NavinShipment {
 
         // Also update the role for the new admin if it's not already set
         storage::set_company_role(&env, &new_admin);
+        swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
 
         events::emit_admin_transferred(&env, &old_admin, &new_admin);
         // Logged here (not in `transfer_admin`) because the transfer only
@@ -6270,6 +6298,7 @@ impl NavinShipment {
                 let old_admin = storage::get_admin(&env);
                 storage::set_admin(&env, &new_admin);
                 storage::set_company_role(&env, &new_admin);
+                swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
                 events::emit_admin_transferred(&env, &old_admin, &new_admin);
             }
             crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {

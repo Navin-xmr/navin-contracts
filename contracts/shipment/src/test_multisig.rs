@@ -114,6 +114,158 @@ fn test_unauthorized_admin_acceptance() {
     client.accept_admin_transfer(&imposter);
 }
 
+#[test]
+fn test_single_admin_transfer_removes_old_admin_from_multisig_list() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    client.accept_admin_transfer(&new_admin);
+
+    // Old admin can no longer propose (was a signer, now removed) ...
+    let action = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    // ... and can no longer trip the circuit breaker.
+    let result = client.try_trip_circuit_breaker(&admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+
+    // New admin took the old admin's seat and can propose.
+    let action2 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let proposal_id = client.propose_action(&new_admin, &action2);
+    assert!(proposal_id > 0);
+}
+
+#[test]
+fn test_multisig_transfer_admin_removes_old_admin_from_list() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    let action = crate::types::AdminAction::TransferAdmin(new_admin.clone());
+    let proposal_id = client.propose_action(&admin, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    assert_eq!(client.get_admin(), new_admin);
+
+    // Old admin (admin) was swapped out of the signer list.
+    let action2 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let result = client.try_propose_action(&admin, &action2);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    // New admin is now a signer and can propose + the surviving signer can approve.
+    let action3 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let proposal_id2 = client.propose_action(&new_admin, &action3);
+    client.approve_action(&admin2, &proposal_id2);
+    assert_eq!(client.get_admin(), admin2);
+}
+
+#[test]
+fn test_admin_transfer_when_old_admin_was_not_a_signer_leaves_list_unchanged() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let admin3 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin2.clone());
+    admins.push_back(admin3.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    client.accept_admin_transfer(&new_admin);
+
+    // The single-admin transfer didn't touch the multisig list at all;
+    // the pre-existing signers are unaffected and the new single admin
+    // was never a signer, so it still can't propose.
+    let action = crate::types::AdminAction::TransferAdmin(admin.clone());
+    let result = client.try_propose_action(&new_admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    let proposal_id = client.propose_action(&admin2, &action);
+    client.approve_action(&admin3, &proposal_id);
+}
+
+#[test]
+fn test_proposal_count_starts_at_zero_and_tracks_latest_proposal() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    assert_eq!(client.get_proposal_count(), 0);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let target1 = Address::generate(&env);
+    let id1 = client.propose_action(&admin, &crate::AdminAction::TransferAdmin(target1));
+    assert_eq!(client.get_proposal_count(), id1);
+    assert_eq!(id1, 1);
+
+    let target2 = Address::generate(&env);
+    let id2 = client.propose_action(&admin2, &crate::AdminAction::TransferAdmin(target2));
+    assert_eq!(client.get_proposal_count(), id2);
+    assert_eq!(id2, 2);
+}
+
+#[test]
+fn test_rejected_proposal_does_not_change_count() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let outsider = Address::generate(&env);
+    let target = Address::generate(&env);
+    let result = client.try_propose_action(&outsider, &crate::AdminAction::TransferAdmin(target));
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+    assert_eq!(client.get_proposal_count(), 0);
+}
+
+#[test]
+fn test_propose_action_emits_proposal_created_event() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let target = Address::generate(&env);
+    let proposal_id = client.propose_action(&admin, &crate::AdminAction::TransferAdmin(target));
+
+    use soroban_sdk::testutils::Events as _;
+    let mut found = false;
+    for (_c, topics, _data) in env.events().all().into_iter() {
+        if let Some(sym) = topics
+            .get(0)
+            .and_then(|v| Symbol::try_from_val(&env, &v).ok())
+        {
+            if sym == Symbol::new(&env, crate::event_topics::PROPOSAL_CREATED) {
+                found = true;
+            }
+        }
+    }
+    assert!(found, "proposal_created event must be emitted");
+    assert_eq!(client.get_proposal_count(), proposal_id);
+}
+
 // Multi-Signature Tests
 
 #[test]

@@ -59,6 +59,7 @@
    - [force_refunded](#force_refunded)
    - [fee_config_updated](#fee_config_updated)
    - [proposal_digest](#proposal_digest)
+   - [proposal_created](#proposal_created)
    - [config_updated](#config_updated)
    - [quota_set](#quota_set)
    - [init](#init)
@@ -295,6 +296,7 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `force_refunded`       | Admin     | `execute_proposal`                                                              |
 | `fee_config_updated`   | Admin     | `set_platform_fee`                                                              |
 | `proposal_digest`      | Admin     | `propose_action`                                                                |
+| `proposal_created`     | Admin     | `propose_action`, `propose_action_with_salt`                                   |
 | `config_updated`       | Admin     | `update_config`, `set_circuit_breaker_config`                                  |
 | `quota_set`            | Admin     | `set_creation_quota`                                                            |
 | `init`                 | Admin     | `initialize`                                                                  |
@@ -1121,6 +1123,22 @@ shown in its topic.
 | 1 | `proposal_id` | `u64` | Proposal identifier |
 | 2 | `digest` | `BytesN<32>` | Canonical proposal digest |
 | 3 | `computed_at` | `u64` | Ledger timestamp when the digest was computed |
+
+### `proposal_created`
+
+Emitted alongside `proposal_digest` when a multisig proposal is created. Unlike the digest (which can't be reversed), this carries the proposer, the action itself, and the expiry, so a signer who missed the off-chain notice can still see what is pending and decide whether to act.
+
+**Topic tuple:** `(Symbol("proposal_created"),)`
+**Emitted by:** `propose_action`, `propose_action_with_salt`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `proposal_id` | `u64` | Proposal identifier |
+| 2 | `proposer` | `Address` | Admin who created the proposal |
+| 3 | `action` | `AdminAction` | The proposed action |
+| 4 | `expires_at` | `u64` | Ledger timestamp after which the proposal can no longer be approved or executed |
+
+**Backend action:** Index pending proposals so signers can be notified without needing to reverse a digest.
 
 ### `config_updated`
 
