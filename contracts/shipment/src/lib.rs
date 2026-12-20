@@ -3035,7 +3035,7 @@ impl NavinShipment {
         }
         storage::archive_shipment(&env, shipment_id, &shipment);
         // Purge status hashes for terminal states (including PartiallyRefunded) — cleanup list per issue #783
-        storage::purge_status_hashes(&env, shipment_id);
+        storage::purge_archived_shipment_state(&env, shipment_id);
         events::emit_shipment_archived(&env, shipment_id, env.ledger().timestamp());
         Ok(())
     }
