@@ -6127,6 +6127,17 @@ impl NavinShipment {
         proposals::propose_action_inner(&env, &proposer, &action, None)
     }
 
+    /// Return the id of the most recently created proposal, or 0 if none
+    /// has ever been created. Lets a client walk every proposal id from 1
+    /// without needing an off-chain index.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    pub fn get_proposal_count(env: Env) -> Result<u64, NavinError> {
+        require_initialized(&env)?;
+        Ok(storage::get_proposal_counter(&env))
+    }
+
     pub fn add_shipment_dependency(
         env: Env,
         company: Address,

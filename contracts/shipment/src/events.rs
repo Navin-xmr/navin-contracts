@@ -1132,6 +1132,19 @@ pub fn emit_proposal_digest(env: &Env, proposal_id: u64, digest: BytesN<32>, com
     );
 }
 
+pub fn emit_proposal_created(
+    env: &Env,
+    proposal_id: u64,
+    proposer: &Address,
+    action: &crate::types::AdminAction,
+    expires_at: u64,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::PROPOSAL_CREATED),),
+        (proposal_id, proposer.clone(), action.clone(), expires_at),
+    );
+}
+
 pub fn emit_config_updated(env: &Env, admin: &Address, new_config: &crate::ContractConfig) {
     env.events().publish(
         (Symbol::new(env, crate::event_topics::CONFIG_UPDATED),),

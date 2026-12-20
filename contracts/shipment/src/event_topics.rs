@@ -287,6 +287,10 @@ pub const DELIVERY_CONFIRMED: &str = "delivery_confirmed";
 pub const GEOFENCE_EVENT: &str = "geofence_event";
 pub const ETA_UPDATED: &str = "eta_updated";
 pub const PROPOSAL_DIGEST: &str = "proposal_digest";
+/// Emitted when a multisig proposal is created, with enough detail (proposer,
+/// action, expiry) for a signer who missed the off-chain notice to still
+/// learn what is pending and act on it.
+pub const PROPOSAL_CREATED: &str = "proposal_created";
 pub const CONFIG_UPDATED: &str = "config_updated";
 pub const QUOTA_SET: &str = "quota_set";
 
@@ -359,6 +363,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     GEOFENCE_EVENT,
     ETA_UPDATED,
     PROPOSAL_DIGEST,
+    PROPOSAL_CREATED,
     CONFIG_UPDATED,
     QUOTA_SET,
     METADATA_UPDATED,
@@ -408,6 +413,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (SHIPMENT_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
     (COMPANY_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
     (PROPOSAL_DIGEST, HASH_DOMAIN_ADMIN),
+    (PROPOSAL_CREATED, HASH_DOMAIN_ADMIN),
     (CONFIG_UPDATED, HASH_DOMAIN_ADMIN),
     (QUOTA_SET, HASH_DOMAIN_ADMIN),
     // RBAC
