@@ -14,6 +14,9 @@ mod storage;
 
 pub use errors::NftError;
 
+/// Maximum number of entries accepted by the batch NFT operations.
+pub const MAX_BATCH_SIZE: u32 = 100;
+
 #[cfg(any(test, feature = "testutils"))]
 pub mod test_utils;
 
@@ -665,7 +668,7 @@ impl NavinShipmentNft {
     /// Reject empty or over-long URIs before they are persisted.
     fn validate_uri(uri: &String) -> Result<(), NftError> {
         let len = uri.len();
-        if len == 0 || len as u32 > MAX_URI_LENGTH {
+        if len == 0 || len > MAX_URI_LENGTH {
             return Err(NftError::InvalidUri);
         }
         Ok(())

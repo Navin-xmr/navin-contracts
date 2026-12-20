@@ -10,7 +10,9 @@
 extern crate std;
 
 use crate::{BreachType, NavinShipment, NavinShipmentClient, Severity, ShipmentStatus};
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, Symbol};
+use soroban_sdk::{
+    contract, contractimpl, testutils::Events as _, Address, BytesN, Env, Symbol, TryFromVal,
+};
 
 // ── Minimal mock token ────────────────────────────────────────────────────────
 
@@ -474,13 +476,11 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
 
     // Verify that escrow_frozen event was emitted by checking the event log
     let events = env.events().all();
-    let escrow_frozen_found = events.iter().any(|event| {
-        event.topics.first().map_or(false, |topic| {
-            if let soroban_sdk::Val::Symbol(sym) = topic {
-                sym.to_string() == "escrow_frozen"
-            } else {
-                false
-            }
+    let escrow_frozen_found = events.iter().any(|(_contract, topics, _data)| {
+        topics.get(0).map_or(false, |topic| {
+            Symbol::try_from_val(&env, &topic)
+                .map(|symbol| symbol == Symbol::new(&env, "escrow_frozen"))
+                .unwrap_or(false)
         })
     });
     assert!(
@@ -500,10 +500,10 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
     // Advance the shipment to Delivered status
     let transit_hash = BytesN::from_array(&env, &[1u8; 32]);
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &transit_hash);
-    
+
     let delivery_hash = BytesN::from_array(&env, &[2u8; 32]);
     client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &delivery_hash);
-    
+
     assert_eq!(
         client.get_shipment(&id).status,
         ShipmentStatus::Delivered,
@@ -540,8 +540,7 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
     // The freeze reason must not be set
     let freeze_reason = client.get_escrow_freeze_reason(&id);
     assert_eq!(
-        freeze_reason,
-        None,
+        freeze_reason, None,
         "escrow_freeze_reason must not be set when auto-dispute transition is invalid"
     );
 }

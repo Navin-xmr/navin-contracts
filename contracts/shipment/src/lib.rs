@@ -107,8 +107,6 @@ enum SettlementProofKey {
 #[cfg(test)]
 mod test_admin_pause_guards;
 #[cfg(test)]
-mod test_storage_key_registry;
-#[cfg(test)]
 mod test_auth_matrix;
 #[cfg(test)]
 mod test_carrier_relationship;
@@ -134,6 +132,8 @@ mod test_settlement;
 mod test_settlement_machine;
 #[cfg(test)]
 mod test_signature_argument_ordering;
+#[cfg(test)]
+mod test_storage_key_registry;
 #[cfg(test)]
 mod test_symbol_validation;
 #[cfg(test)]
@@ -490,7 +490,8 @@ fn settle_escrow_amount(
 
     invoke_token_transfer(env, &token_contract, &contract_address, destination, amount)?;
 
-    complete_settlement(env, settlement_id, shipment.id)?;
+    let final_settlement = amount == shipment.escrow_amount;
+    complete_settlement(env, settlement_id, shipment.id, final_settlement)?;
 
     shipment.escrow_amount = checked_sub_escrow(shipment.escrow_amount, amount)?;
 
@@ -708,7 +709,7 @@ fn mint_settlement_proof(env: &Env, settlement: &SettlementRecord) {
     // #1225 — `auto_mint_nft` is the master switch: when it is disabled the
     // mint is a no-op even if a settlement NFT contract is configured.
     if !config.auto_mint_nft {
-        return Ok(());
+        return;
     }
     let Some(nft_contract) = config.settlement_nft_contract_id else {
         return;
@@ -1143,7 +1144,7 @@ impl NavinShipment {
         validation::validate_metadata_symbols(&env, &key, &value)?;
 
         let admin = storage::get_admin(&env);
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         require_not_finalized(&shipment)?;
         // Only sender or admin can set
@@ -1198,8 +1199,7 @@ impl NavinShipment {
     /// * `Result<u32, NavinError>` - The current nonce.
     pub fn get_integration_nonce(env: Env, shipment_id: u64) -> Result<u32, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.integration_nonce)
     }
 
@@ -3034,8 +3034,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_creator(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3053,8 +3052,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_receiver(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.receiver)
     }
 
@@ -3069,8 +3067,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of creation.
     pub fn get_shipment_created_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.created_at)
     }
 
@@ -3082,8 +3079,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_sender(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3097,8 +3093,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of the last update.
     pub fn get_shipment_updated_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.updated_at)
     }
 
@@ -3109,8 +3104,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_carrier(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.carrier)
     }
 
@@ -3395,7 +3389,7 @@ impl NavinShipment {
         }
 
         let old_status = shipment.status.clone();
-        
+
         // Special handling for transition to Disputed status
         if new_status == ShipmentStatus::Disputed {
             // Use the centralized open_dispute helper which handles validation,
@@ -3405,9 +3399,9 @@ impl NavinShipment {
             storage::decrement_status_count(&env, &old_status);
             storage::increment_status_count(&env, &new_status);
             finalize_if_settled(&env, &mut shipment);
-            
-            open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
-            
+
+            Self::open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
+
             storage::set_last_status_update(&env, shipment_id, env.ledger().timestamp());
             storage::append_status_hash(&env, shipment_id, &new_status, &data_hash, &caller);
             events::emit_status_updated(&env, shipment_id, &new_status, &data_hash, &caller);
@@ -3434,7 +3428,7 @@ impl NavinShipment {
             );
             return Ok(());
         }
-        
+
         // General status update path (non-Disputed)
         shipment.status = new_status.clone();
         shipment.data_hash = data_hash.clone();
@@ -3833,6 +3827,9 @@ impl NavinShipment {
     /// * `NavinError::InvalidHash` - If confirmation_hash is all zeros.
     /// * `NavinError::InvalidStatus` - If shipment is not in a transitable status to Delivered.
     ///
+    /// An open dispute must be resolved by an admin or guardian before the
+    /// receiver can confirm delivery.
+    ///
     /// # Examples
     /// ```rust
     /// ```rust,no_run
@@ -3881,6 +3878,14 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
         require_not_finalized(&shipment)?;
+
+        // Receiver confirmation is not a dispute-resolution path.
+        if shipment.status != ShipmentStatus::InTransit
+            && shipment.status != ShipmentStatus::AtCheckpoint
+            && shipment.status != ShipmentStatus::PartiallyDelivered
+        {
+            return Err(NavinError::InvalidStatus);
+        }
 
         // Validate transition to Delivered
         crate::validate_shipment_transition(&shipment.status, &ShipmentStatus::Delivered)?;
@@ -4306,7 +4311,7 @@ impl NavinShipment {
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
         env.storage().persistent().set(
-            &DataKey::MilestoneCheckpointRecorded(shipment_id, checkpoint.clone()),
+            &MilestoneKey::CheckpointRecorded(shipment_id, checkpoint.clone()),
             &true,
         );
 
@@ -4652,7 +4657,7 @@ impl NavinShipment {
             let recorded: bool = env
                 .storage()
                 .persistent()
-                .get(&DataKey::MilestoneCheckpointRecorded(
+                .get(&MilestoneKey::CheckpointRecorded(
                     shipment_id,
                     milestone_name.clone(),
                 ))
@@ -5288,31 +5293,31 @@ impl NavinShipment {
         reason_hash: &BytesN<32>,
     ) -> Result<(), NavinError> {
         let old_status = shipment.status.clone();
-        
+
         // Validate the transition to Disputed status
         validate_shipment_transition(&old_status, &ShipmentStatus::Disputed)?;
-        
+
         shipment.status = ShipmentStatus::Disputed;
         shipment.updated_at = env.ledger().timestamp();
         shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
-        
+
         // Persist the shipment with validation
         persist_shipment(env, &shipment)?;
-        
+
         // Update status counters
         storage::decrement_status_count(env, &old_status);
         storage::increment_status_count(env, &ShipmentStatus::Disputed);
         storage::increment_total_disputes(env);
-        
+
         // Set escrow freeze reason
         storage::set_escrow_freeze_reason(
             env,
             shipment.id,
             &crate::types::EscrowFreezeReason::DisputeRaised,
         );
-        
+
         extend_shipment_ttl(env, shipment.id);
-        
+
         // Emit events
         events::emit_dispute_raised(env, shipment.id, caller, reason_hash);
         events::emit_escrow_frozen(
@@ -5321,7 +5326,7 @@ impl NavinShipment {
             crate::types::EscrowFreezeReason::DisputeRaised,
             caller,
         );
-        
+
         // Notify all parties
         events::emit_notification(
             env,
@@ -5344,7 +5349,7 @@ impl NavinShipment {
             shipment.id,
             reason_hash,
         );
-        
+
         Ok(())
     }
 
@@ -5382,7 +5387,7 @@ impl NavinShipment {
         }
 
         // Use the centralized open_dispute helper
-        open_dispute(&env, shipment, &caller, &reason_hash)
+        Self::open_dispute(&env, shipment, &caller, &reason_hash)
     }
 
     /// Resolve a shipment dispute. Only the admin can call this.
@@ -5784,7 +5789,7 @@ impl NavinShipment {
             // uses persist_shipment, sets the freeze reason, and emits all required events.
             // If the transition is invalid (e.g., Delivered -> Disputed), open_dispute
             // will return an error and the breach will be recorded but not trigger a dispute.
-            let _ = open_dispute(&env, shipment, &carrier, &data_hash);
+            let _ = Self::open_dispute(&env, shipment, &carrier, &data_hash);
             // Silently ignore validation errors (e.g., invalid transition from Delivered)
             // as per the original design: the breach is recorded regardless.
         }
@@ -5891,10 +5896,7 @@ impl NavinShipment {
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
-    pub fn get_partial_delivery_proof_count(
-        env: Env,
-        shipment_id: u64,
-    ) -> Result<u32, NavinError> {
+    pub fn get_partial_delivery_proof_count(env: Env, shipment_id: u64) -> Result<u32, NavinError> {
         require_initialized(&env)?;
 
         if storage::get_shipment(&env, shipment_id).is_none() {

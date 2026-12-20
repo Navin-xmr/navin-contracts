@@ -1,5 +1,5 @@
 use crate::{errors::NavinError, types::*};
-use soroban_sdk::{panic_with_error, Address, BytesN, Env, Map, TryFromVal, Val, Vec};
+use soroban_sdk::{panic_with_error, Address, BytesN, Env, Map, Symbol, TryFromVal, Val, Vec};
 
 /// Check if the contract has been initialized (admin set).
 ///
@@ -601,6 +601,35 @@ pub fn set_shipment(env: &Env, shipment: &Shipment) {
         .set(&shipment_key(shipment.id), shipment);
 }
 
+/// Get the bounded metadata map for a shipment, refreshing its TTL if present.
+pub fn get_shipment_metadata(env: &Env, shipment_id: u64) -> Map<Symbol, Symbol> {
+    let key = DataKey::ShipmentMetadata(shipment_id);
+    if env.storage().persistent().has(&key) {
+        let config = crate::config::get_config(env);
+        env.storage().persistent().extend_ttl(
+            &key,
+            config.shipment_ttl_threshold,
+            config.shipment_ttl_extension,
+        );
+    }
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Map::new(env))
+}
+
+/// Persist the bounded metadata map for a shipment and extend its TTL.
+pub fn set_shipment_metadata(env: &Env, shipment_id: u64, metadata: &Map<Symbol, Symbol>) {
+    let key = DataKey::ShipmentMetadata(shipment_id);
+    env.storage().persistent().set(&key, metadata);
+    let config = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        &key,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+}
+
 // ============= Archived Shipment (Temporary Storage) =============
 
 /// Archive a shipment by moving it from persistent to temporary storage.
@@ -615,8 +644,14 @@ pub fn archive_shipment(env: &Env, shipment_id: u64, shipment: &Shipment) {
     env.storage().temporary().set(&key, shipment);
     // Extend TTL immediately on write - critical to prevent silent eviction
     let config = crate::config::get_config(env);
-    let (threshold, extend_to) = clamp_ttl(env, config.shipment_ttl_threshold, config.shipment_ttl_extension);
-    env.storage().temporary().extend_ttl(&key, threshold, extend_to);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, threshold, extend_to);
     // Remove from persistent storage
     env.storage()
         .persistent()
@@ -630,8 +665,14 @@ pub fn get_archived_shipment(env: &Env, shipment_id: u64) -> Option<Shipment> {
     let shipment: Option<Shipment> = env.storage().temporary().get(&key);
     if shipment.is_some() {
         let config = crate::config::get_config(env);
-        let (threshold, extend_to) = clamp_ttl(env, config.shipment_ttl_threshold, config.shipment_ttl_extension);
-        env.storage().temporary().extend_ttl(&key, threshold, extend_to);
+        let (threshold, extend_to) = clamp_ttl(
+            env,
+            config.shipment_ttl_threshold,
+            config.shipment_ttl_extension,
+        );
+        env.storage()
+            .temporary()
+            .extend_ttl(&key, threshold, extend_to);
     }
     shipment
 }
@@ -893,11 +934,7 @@ pub fn get_partial_delivery_proofs(env: &Env, shipment_id: u64) -> Vec<BytesN<32
 }
 
 /// Read the partial-delivery proof hash recorded at `index` (zero-based).
-pub fn get_partial_delivery_proof(
-    env: &Env,
-    shipment_id: u64,
-    index: u32,
-) -> Option<BytesN<32>> {
+pub fn get_partial_delivery_proof(env: &Env, shipment_id: u64, index: u32) -> Option<BytesN<32>> {
     get_partial_delivery_proofs(env, shipment_id).get(index)
 }
 
@@ -2199,10 +2236,16 @@ pub fn get_status_hash_log(env: &Env, shipment_id: u64) -> StatusHashLog {
 /// hashes readable from either store.
 fn set_status_hash_log(env: &Env, shipment_id: u64, log: &StatusHashLog) {
     let config = crate::config::get_config(env);
-    let (threshold, extend_to) = clamp_ttl(env, config.shipment_ttl_threshold, config.shipment_ttl_extension);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
     let key = StatusHashKey::Log(shipment_id);
     env.storage().persistent().set(&key, log);
-    env.storage().persistent().extend_ttl(&key, threshold, extend_to);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
 }
 
 /// Append one visit's data hash to a shipment's bounded status-hash log.
@@ -2515,10 +2558,7 @@ mod tests {
 
             assert_eq!(get_global_event_count(&env), u64::from(u32::MAX));
             // Crossing the old u32 limit no longer saturates.
-            assert_eq!(
-                increment_global_event_count(&env),
-                u64::from(u32::MAX) + 1
-            );
+            assert_eq!(increment_global_event_count(&env), u64::from(u32::MAX) + 1);
             assert_eq!(get_global_event_count(&env), u64::from(u32::MAX) + 1);
         });
     }

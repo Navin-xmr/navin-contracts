@@ -362,7 +362,10 @@ fn test_audit_entries_survive_past_original_ttl() {
 fn test_circuit_breaker_state_and_config_survive_past_original_ttl() {
     let (env, client, admin, _token) = setup_initialized_shipment_env();
 
-    client.set_circuit_breaker_config(&admin, &crate::circuit_breaker::CircuitBreakerPreset::Strict);
+    client.set_circuit_breaker_config(
+        &admin,
+        &crate::circuit_breaker::CircuitBreakerPreset::Strict,
+    );
     client.trip_circuit_breaker(&admin);
 
     env.as_contract(&client.address, || {
@@ -393,7 +396,7 @@ fn test_update_config_rejects_threshold_above_extension() {
 
 #[test]
 fn test_update_config_rejects_extension_above_max_ttl() {
-    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let (_env, client, admin, _token) = setup_initialized_shipment_env();
     let max_ttl = env.as_contract(&client.address, || env.storage().max_ttl());
     let mut cfg = client.get_contract_config();
     cfg.shipment_ttl_threshold = 1;

@@ -434,6 +434,7 @@ pub fn hash_domain_for_symbol(env: &soroban_sdk::Env, event_type: &soroban_sdk::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     #[test]
     fn every_event_topic_has_a_shipment_documentation_heading() {
@@ -558,7 +559,11 @@ mod tests {
             "ALL_TOPICS and the pinned values list must stay in sync"
         );
         for (topic, value) in ALL_TOPICS.iter().zip(expected) {
-            assert_eq!(topic, value, "Topic value changed: '{}' != '{}'", topic, value);
+            assert_eq!(
+                topic, value,
+                "Topic value changed: '{}' != '{}'",
+                topic, value
+            );
         }
     }
 

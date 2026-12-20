@@ -3,7 +3,8 @@ use crate::test_utils::dummy_hash;
 use crate::types::*;
 use crate::NavinError;
 use navin_nft::{NavinShipmentNft, NavinShipmentNftClient};
-use soroban_sdk::{Address, BytesN, Env};
+use navin_token::{NavinToken, NavinTokenClient};
+use soroban_sdk::{Address, BytesN, Env, String};
 
 fn seeded_hash(env: &Env, seed: u8) -> BytesN<32> {
     let mut bytes = [1u8; 32];
@@ -58,7 +59,7 @@ fn test_get_settlement_unknown_id_returns_settlement_not_found() {
     let (_env, client, _admin, _token_contract) = setup_initialized_shipment_env();
 
     let result = client.try_get_settlement(&999);
-    assert_eq!(result, Err(Ok(NavinError::SettlementNotFound)));
+    assert!(matches!(result, Err(Ok(NavinError::SettlementNotFound))));
 }
 
 /// Test that deposit_escrow creates a settlement record in Pending state
@@ -672,6 +673,10 @@ fn test_force_refund_creates_refund_settlement() {
 #[test]
 fn test_resolve_dispute_partial_refund_creates_split_settlements() {
     let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let nft = register_settlement_nft(&env, &client, &admin);
+    let mut config = client.get_contract_config();
+    config.auto_mint_nft = true;
+    client.update_config(&admin, &config);
     let (company, carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 1001);
 
     let dispute_reason = BytesN::from_array(&env, &[11u8; 32]);
@@ -701,6 +706,101 @@ fn test_resolve_dispute_partial_refund_creates_split_settlements() {
     let shipment = client.get_shipment(&shipment_id);
     assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
     assert_eq!(shipment.escrow_amount, 0);
+    assert_eq!(nft.total_supply(), 1);
+    assert_eq!(
+        nft.owner_of(&shipment_id),
+        company,
+        "the partial carrier payout must not consume the proof before the final refund"
+    );
+}
+
+/// Receiver confirmation must not settle escrow while a sender-raised dispute
+/// is open; only dispute resolution can release the frozen funds.
+#[test]
+fn test_confirm_delivery_rejects_disputed_shipment_without_moving_funds() {
+    let (env, admin) = crate::test_utils::setup_env();
+    let token_address = env.register(NavinToken, ());
+    let token = NavinTokenClient::new(&env, &token_address);
+    token.initialize(
+        &admin,
+        &String::from_str(&env, "Navin Token"),
+        &String::from_str(&env, "NVN"),
+        &1_000_000,
+    );
+
+    let client = crate::NavinShipmentClient::new(&env, &env.register(crate::NavinShipment, ()));
+    client.initialize(&admin, &token_address);
+
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+    token.transfer(&admin, &company, &1_000);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(&env),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86400),
+    );
+    client.deposit_escrow(&company, &shipment_id, &1_000);
+    let dispute_reason = BytesN::from_array(&env, &[13u8; 32]);
+    client.raise_dispute(&company, &shipment_id, &dispute_reason);
+
+    let contract_balance_before = token.balance(&client.address);
+    let carrier_balance_before = token.balance(&carrier);
+    let company_balance_before = token.balance(&company);
+    let receiver_balance_before = token.balance(&receiver);
+    let shipment_before = client.get_shipment(&shipment_id);
+    assert_eq!(
+        client.get_escrow_freeze_reason(&shipment_id),
+        Some(EscrowFreezeReason::DisputeRaised)
+    );
+
+    let result = client.try_confirm_delivery(&receiver, &shipment_id, &dummy_hash(&env));
+
+    assert_eq!(result, Err(Ok(NavinError::InvalidStatus)));
+    assert_eq!(token.balance(&client.address), contract_balance_before);
+    assert_eq!(token.balance(&carrier), carrier_balance_before);
+    assert_eq!(token.balance(&company), company_balance_before);
+    assert_eq!(token.balance(&receiver), receiver_balance_before);
+    assert_eq!(client.get_escrow_balance(&shipment_id), 1_000);
+    let shipment_after = client.get_shipment(&shipment_id);
+    assert_eq!(shipment_after.status, shipment_before.status);
+    assert_eq!(shipment_after.escrow_amount, shipment_before.escrow_amount);
+    assert_eq!(
+        client.get_escrow_freeze_reason(&shipment_id),
+        Some(EscrowFreezeReason::DisputeRaised)
+    );
+}
+
+/// `ReleaseToCarrier` remains a valid admin resolution for a disputed shipment.
+#[test]
+fn test_resolve_dispute_release_to_carrier_delivers_shipment() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let (_company, carrier, shipment_id) = shipment_with_escrow(&env, &client, &admin, 700);
+    let reason_hash = BytesN::from_array(&env, &[14u8; 32]);
+
+    client.raise_dispute(&_company, &shipment_id, &reason_hash);
+    client.resolve_dispute(
+        &admin,
+        &shipment_id,
+        &DisputeResolution::ReleaseToCarrier,
+        &reason_hash,
+    );
+
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(shipment.status, ShipmentStatus::Delivered);
+    assert_eq!(shipment.escrow_amount, 0);
+    assert_eq!(client.get_settlement_count(), 2);
+    let release = client.get_settlement(&2);
+    assert_eq!(release.operation, SettlementOperation::Release);
+    assert_eq!(release.amount, 700);
+    assert_eq!(release.to, carrier);
 }
 
 // ── #1225: ContractConfig::auto_mint_nft gates settlement proof minting ──────

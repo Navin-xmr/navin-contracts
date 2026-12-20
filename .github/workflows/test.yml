@@ -5,6 +5,7 @@ on:
     branches: ["main", "prod"]
   pull_request:
     branches: ["main", "prod"]
+  merge_group:
   workflow_dispatch:
 
 jobs:
@@ -111,3 +112,31 @@ jobs:
 
       - name: Build WASM targets
         run: make build
+
+  required-checks:
+    name: Required Checks
+    if: always()
+    needs: [fmt-check, test, clippy, coverage, shellcheck, wasm-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all CI jobs succeeded
+        env:
+          FMT_CHECK_RESULT: ${{ needs['fmt-check'].result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          CLIPPY_RESULT: ${{ needs.clippy.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
+          SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
+          WASM_BUILD_RESULT: ${{ needs['wasm-build'].result }}
+        run: |
+          for result in \
+            "$FMT_CHECK_RESULT" \
+            "$TEST_RESULT" \
+            "$CLIPPY_RESULT" \
+            "$COVERAGE_RESULT" \
+            "$SHELLCHECK_RESULT" \
+            "$WASM_BUILD_RESULT"; do
+            if [[ "$result" != "success" ]]; then
+              echo "A required CI job did not succeed: $result" >&2
+              exit 1
+            fi
+          done

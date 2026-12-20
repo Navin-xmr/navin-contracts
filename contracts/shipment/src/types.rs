@@ -230,6 +230,13 @@ pub enum DeliveryProofKey {
     PartialLog(u64),
 }
 
+/// Persistent key for checkpoint-backed milestone releases.
+#[contracttype(export = false)]
+pub enum MilestoneKey {
+    /// Whether a shipment's named checkpoint was recorded.
+    CheckpointRecorded(u64, Symbol),
+}
+
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
 ///
 /// Each partial confirmation releases at least 1% of the total escrow and the

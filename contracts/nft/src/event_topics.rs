@@ -83,6 +83,15 @@ pub const ADMIN_PROPOSED: Symbol = symbol_short!("admp");
 /// Admin role transferred. Payload: `(old_admin, new_admin, timestamp)`.
 pub const ADMIN_TRANSFER: Symbol = symbol_short!("admin");
 
+/// Pending admin transfer cancelled.
+pub const ADMIN_CANCELLED: Symbol = symbol_short!("admin_can");
+
+/// Contract paused.
+pub const PAUSED: Symbol = symbol_short!("paused");
+
+/// Contract unpaused.
+pub const UNPAUSED: Symbol = symbol_short!("unpaused");
+
 // ── Metadata ─────────────────────────────────────────────────────────────────
 
 /// Collection base URI changed. Payload: `(admin, base_uri, timestamp)`.

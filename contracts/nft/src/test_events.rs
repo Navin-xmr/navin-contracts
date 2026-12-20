@@ -10,13 +10,7 @@
 extern crate std;
 
 use crate::event_topics::{self, EVENT_SCHEMA_VERSION};
-use crate::{
-    test_receivers::{
-        panic_receiver::{PanicReceiver, PanicReceiverClient},
-        AcceptingReceiver,
-    },
-    NavinShipmentNft, NavinShipmentNftClient,
-};
+use crate::{test_receivers::AcceptingReceiver, NavinShipmentNft, NavinShipmentNftClient};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Events as _, Ledger as _},
