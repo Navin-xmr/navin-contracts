@@ -281,10 +281,13 @@ fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinE
 
 /// Shared existence check for the status-hash read paths.
 ///
-/// Accepts archived shipments too: their hash log is purged on archival, so the
-/// lookup falls through to `StatusHashNotFound`, but an archived shipment is
-/// still a real shipment and reporting `ShipmentNotFound` for it would be
-/// misleading.
+/// Accepts archived shipments too: the per-visit IoT status-hash log is
+/// purged on archival (see `storage::purge_status_hashes`), so the lookup
+/// falls through to `StatusHashNotFound`, but an archived shipment is still
+/// a real shipment and reporting `ShipmentNotFound` for it would be
+/// misleading. The delivery confirmation hash itself is *not* purged on
+/// archival (#1377) and stays verifiable through `verify_delivery_proof`
+/// for as long as the archived shipment record survives.
 fn require_shipment_exists(env: &Env, shipment_id: u64) -> Result<(), NavinError> {
     if storage::get_shipment(env, shipment_id).is_none()
         && storage::get_archived_shipment(env, shipment_id).is_none()
@@ -5927,7 +5930,9 @@ impl NavinShipment {
         require_initialized(&env)?;
         validation::validate_hash(&proof_hash)?;
 
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        // #1377 — read live or archived, like `verify_delivery_proof`, so an
+        // archived shipment's partial-delivery proofs stay verifiable too.
+        if get_shipment_for_read(&env, shipment_id).is_err() {
             return Err(NavinError::ShipmentNotFound);
         }
 
@@ -5946,7 +5951,7 @@ impl NavinShipment {
     pub fn get_partial_delivery_proof_count(env: Env, shipment_id: u64) -> Result<u32, NavinError> {
         require_initialized(&env)?;
 
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        if get_shipment_for_read(&env, shipment_id).is_err() {
             return Err(NavinError::ShipmentNotFound);
         }
 
