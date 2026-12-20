@@ -95,6 +95,11 @@ pub struct ContractConfig {
     /// prevents unbounded storage consumption in the dispute window.
     /// Must be >= 1 and <= 1000.
     /// Default: 255 evidence entries per dispute.
+    ///
+    /// Per-party cap: the total limit is split across the three participating
+    /// parties (sender, receiver, carrier) such that each party may submit at
+    /// most `(max_evidence_per_dispute / 3).max(1)` entries. The total of all
+    /// parties' submissions never exceeds `max_evidence_per_dispute`.
     pub max_evidence_per_dispute: u32,
 
     /// Maximum number of condition breach events allowed per shipment.
