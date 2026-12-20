@@ -9,7 +9,7 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::{self, setup_multisig};
+    use crate::test_utils::setup_multisig;
     use crate::NavinError;
     use soroban_sdk::testutils::storage::Persistent as _;
     use soroban_sdk::testutils::Ledger as _;
@@ -1471,9 +1471,9 @@ mod tests {
         let salt = wasm_hash(&env, 7);
         let other_salt = wasm_hash(&env, 8);
 
-        let unsalted = crate::compute_action_digest(&env, 1, &action, None);
-        let salted = crate::compute_action_digest(&env, 1, &action, Some(&salt));
-        let other = crate::compute_action_digest(&env, 1, &action, Some(&other_salt));
+        let unsalted = crate::proposals::compute_action_digest(&env, 1, &action, None);
+        let salted = crate::proposals::compute_action_digest(&env, 1, &action, Some(&salt));
+        let other = crate::proposals::compute_action_digest(&env, 1, &action, Some(&other_salt));
         assert_ne!(unsalted, salted, "salt must change the digest");
         assert_ne!(salted, other, "different salts must give different digests");
         assert_eq!(

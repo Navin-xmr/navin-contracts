@@ -3,7 +3,11 @@
 extern crate std;
 
 use crate::{NavinShipmentNft, NavinShipmentNftClient};
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, Env, String};
+use soroban_sdk::{
+    symbol_short,
+    testutils::{storage::Persistent as _, Address as _, Ledger as _},
+    Address, Env, String,
+};
 
 fn setup() -> (Env, NavinShipmentNftClient<'static>, Address) {
     let env = Env::default();

@@ -238,7 +238,13 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
                 }
 
                 shipment.escrow_amount = 0;
-                events::emit_escrow_released(env, shipment_id, &shipment.carrier, escrow_amount);
+                events::emit_escrow_released(
+                    env,
+                    shipment_id,
+                    &shipment.carrier,
+                    escrow_amount,
+                    &ShipmentStatus::Delivered,
+                );
             }
 
             let old_status = shipment.status.clone();
@@ -292,7 +298,13 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
                 }
 
                 shipment.escrow_amount = 0;
-                events::emit_escrow_refunded(env, shipment_id, &shipment.sender, escrow_amount);
+                events::emit_escrow_refunded(
+                    env,
+                    shipment_id,
+                    &shipment.sender,
+                    escrow_amount,
+                    &ShipmentStatus::Cancelled,
+                );
             }
 
             let old_status = shipment.status.clone();

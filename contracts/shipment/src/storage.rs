@@ -1,5 +1,5 @@
 use crate::{errors::NavinError, types::*};
-use soroban_sdk::{panic_with_error, Address, BytesN, Env, Map, TryFromVal, Val, Vec};
+use soroban_sdk::{panic_with_error, Address, BytesN, Env, Map, Symbol, TryFromVal, Val, Vec};
 
 /// Check if the contract has been initialized (admin set).
 ///
@@ -599,6 +599,35 @@ pub fn set_shipment(env: &Env, shipment: &Shipment) {
     env.storage()
         .persistent()
         .set(&shipment_key(shipment.id), shipment);
+}
+
+/// Get the bounded metadata map for a shipment, refreshing its TTL if present.
+pub fn get_shipment_metadata(env: &Env, shipment_id: u64) -> Map<Symbol, Symbol> {
+    let key = DataKey::ShipmentMetadata(shipment_id);
+    if env.storage().persistent().has(&key) {
+        let config = crate::config::get_config(env);
+        env.storage().persistent().extend_ttl(
+            &key,
+            config.shipment_ttl_threshold,
+            config.shipment_ttl_extension,
+        );
+    }
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Map::new(env))
+}
+
+/// Persist the bounded metadata map for a shipment and extend its TTL.
+pub fn set_shipment_metadata(env: &Env, shipment_id: u64, metadata: &Map<Symbol, Symbol>) {
+    let key = DataKey::ShipmentMetadata(shipment_id);
+    env.storage().persistent().set(&key, metadata);
+    let config = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        &key,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
 }
 
 // ============= Archived Shipment (Temporary Storage) =============

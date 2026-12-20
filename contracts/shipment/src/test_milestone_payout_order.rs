@@ -86,7 +86,7 @@ fn create_milestone_shipment(
             symbol_short!("gamma"),
         ] {
             env.storage().persistent().set(
-                &crate::types::DataKey::MilestoneCheckpointRecorded(id, sym),
+                &crate::types::MilestoneKey::CheckpointRecorded(id, sym),
                 &true,
             );
         }

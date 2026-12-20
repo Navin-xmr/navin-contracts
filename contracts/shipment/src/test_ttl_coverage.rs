@@ -396,7 +396,7 @@ fn test_update_config_rejects_threshold_above_extension() {
 
 #[test]
 fn test_update_config_rejects_extension_above_max_ttl() {
-    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let (_env, client, admin, _token) = setup_initialized_shipment_env();
     let max_ttl = env.as_contract(&client.address, || env.storage().max_ttl());
     let mut cfg = client.get_contract_config();
     cfg.shipment_ttl_threshold = 1;

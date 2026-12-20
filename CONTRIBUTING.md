@@ -267,6 +267,37 @@ To ensure our contracts remain deployable on-chain, we enforce strict size limit
 - **Increases**: Budget increases must be justified in the PR description (e.g., due to critical new features) and approved by a maintainer.
 - **Optimization**: Always attempt to optimize the code or reduce dependencies before requesting a budget increase.
 
+### Merge requirements
+
+Do not merge a pull request until the branch is up to date with its target
+branch and every required check is green. The workflow's single aggregate
+status check is **`Required Checks`**; it fails if any of the following jobs
+fails or is cancelled:
+
+- Format Check
+- Run Tests
+- Clippy
+- Test Coverage
+- ShellCheck
+- Build WASM Contracts
+
+Keep pull-request branches current with the latest target-branch changes and
+rerun checks against that base before merging. The workflow also runs on the
+`merge_group` event so a maintainer can use GitHub's merge queue to validate
+the combined result before it lands.
+
+Repository administrators must apply these branch protection settings to
+`main` and `prod` (or equivalent rulesets):
+
+1. Require a pull request before merging.
+2. Require status checks to pass before merging, selecting the exact check
+   **`Required Checks`**.
+3. Require branches to be up to date before merging.
+4. Enable a merge queue if the repository uses one; retain the
+   `merge_group` trigger so queued merge candidates run the same checks.
+5. Prevent administrators and other privileged users from bypassing the
+   required checks.
+
 ## Code Standards
 
 ### Rust Style Guide

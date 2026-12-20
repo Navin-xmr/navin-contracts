@@ -32,4 +32,12 @@ pub enum NftError {
     /// A URI passed to `set_base_uri`/`set_token_uri` was empty or exceeded
     /// `MAX_URI_LENGTH`.
     InvalidUri = 17,
+    /// Batch input exceeds the maximum supported number of entries.
+    BatchTooLarge = 18,
+    /// An owner cannot approve themselves as an operator.
+    SelfApproval = 19,
+    /// An approval expiration ledger is in the past.
+    InvalidExpirationLedger = 20,
+    /// A transfer cannot send a token to the current owner.
+    SameAccount = 21,
 }

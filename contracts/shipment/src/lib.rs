@@ -490,7 +490,8 @@ fn settle_escrow_amount(
 
     invoke_token_transfer(env, &token_contract, &contract_address, destination, amount)?;
 
-    complete_settlement(env, settlement_id, shipment.id)?;
+    let final_settlement = amount == shipment.escrow_amount;
+    complete_settlement(env, settlement_id, shipment.id, final_settlement)?;
 
     shipment.escrow_amount = checked_sub_escrow(shipment.escrow_amount, amount)?;
 
@@ -708,7 +709,7 @@ fn mint_settlement_proof(env: &Env, settlement: &SettlementRecord) {
     // #1225 — `auto_mint_nft` is the master switch: when it is disabled the
     // mint is a no-op even if a settlement NFT contract is configured.
     if !config.auto_mint_nft {
-        return Ok(());
+        return;
     }
     let Some(nft_contract) = config.settlement_nft_contract_id else {
         return;
@@ -1143,7 +1144,7 @@ impl NavinShipment {
         validation::validate_metadata_symbols(&env, &key, &value)?;
 
         let admin = storage::get_admin(&env);
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         require_not_finalized(&shipment)?;
         // Only sender or admin can set
@@ -3399,7 +3400,7 @@ impl NavinShipment {
             storage::increment_status_count(&env, &new_status);
             finalize_if_settled(&env, &mut shipment);
 
-            open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
+            Self::open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
 
             storage::set_last_status_update(&env, shipment_id, env.ledger().timestamp());
             storage::append_status_hash(&env, shipment_id, &new_status, &data_hash, &caller);
@@ -3826,6 +3827,9 @@ impl NavinShipment {
     /// * `NavinError::InvalidHash` - If confirmation_hash is all zeros.
     /// * `NavinError::InvalidStatus` - If shipment is not in a transitable status to Delivered.
     ///
+    /// An open dispute must be resolved by an admin or guardian before the
+    /// receiver can confirm delivery.
+    ///
     /// # Examples
     /// ```rust
     /// ```rust,no_run
@@ -3874,6 +3878,14 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
         require_not_finalized(&shipment)?;
+
+        // Receiver confirmation is not a dispute-resolution path.
+        if shipment.status != ShipmentStatus::InTransit
+            && shipment.status != ShipmentStatus::AtCheckpoint
+            && shipment.status != ShipmentStatus::PartiallyDelivered
+        {
+            return Err(NavinError::InvalidStatus);
+        }
 
         // Validate transition to Delivered
         crate::validate_shipment_transition(&shipment.status, &ShipmentStatus::Delivered)?;
@@ -4299,7 +4311,7 @@ impl NavinShipment {
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
         env.storage().persistent().set(
-            &DataKey::MilestoneCheckpointRecorded(shipment_id, checkpoint.clone()),
+            &MilestoneKey::CheckpointRecorded(shipment_id, checkpoint.clone()),
             &true,
         );
 
@@ -4645,7 +4657,7 @@ impl NavinShipment {
             let recorded: bool = env
                 .storage()
                 .persistent()
-                .get(&DataKey::MilestoneCheckpointRecorded(
+                .get(&MilestoneKey::CheckpointRecorded(
                     shipment_id,
                     milestone_name.clone(),
                 ))
@@ -5375,7 +5387,7 @@ impl NavinShipment {
         }
 
         // Use the centralized open_dispute helper
-        open_dispute(&env, shipment, &caller, &reason_hash)
+        Self::open_dispute(&env, shipment, &caller, &reason_hash)
     }
 
     /// Resolve a shipment dispute. Only the admin can call this.
@@ -5777,7 +5789,7 @@ impl NavinShipment {
             // uses persist_shipment, sets the freeze reason, and emits all required events.
             // If the transition is invalid (e.g., Delivered -> Disputed), open_dispute
             // will return an error and the breach will be recorded but not trigger a dispute.
-            let _ = open_dispute(&env, shipment, &carrier, &data_hash);
+            let _ = Self::open_dispute(&env, shipment, &carrier, &data_hash);
             // Silently ignore validation errors (e.g., invalid transition from Delivered)
             // as per the original design: the breach is recorded regardless.
         }
