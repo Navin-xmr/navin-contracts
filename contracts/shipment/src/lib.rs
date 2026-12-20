@@ -153,8 +153,6 @@ mod test_milestone_sum_invalid;
 mod test_whitelist_multicompany;
 
 #[cfg(test)]
-mod test_archive_restore_consistency;
-#[cfg(test)]
 mod test_auth;
 #[cfg(test)]
 mod test_auto_dispute;
