@@ -7304,16 +7304,18 @@ impl NavinShipment {
         admin.require_auth();
         require_admin(&env, &admin)?;
 
-        if max_per_window > 0 && window_seconds == 0 {
-            return Err(NavinError::InvalidConfig);
-        }
-
         let mut cfg = config::get_config(&env);
         cfg.creation_quota_max = max_per_window;
-        cfg.creation_quota_window_seconds = window_seconds;
+        if max_per_window == 0 {
+            // Keep the previous valid window when disabling the quota so we do
+            // not persist a config that validate_config would reject.
+        } else {
+            cfg.creation_quota_window_seconds = window_seconds;
+        }
+        config::validate_config(&cfg).map_err(|_| NavinError::InvalidConfig)?;
         config::set_config(&env, &cfg).map_err(|_| NavinError::InvalidConfig)?;
 
-        events::emit_quota_set(&env, &admin, max_per_window, window_seconds);
+        events::emit_quota_set(&env, &admin, max_per_window, cfg.creation_quota_window_seconds);
 
         Ok(())
     }
@@ -7344,7 +7346,7 @@ impl NavinShipment {
         match storage::get_creation_quota(&env, &company) {
             None => Ok((0, cfg.creation_quota_max)),
             Some(t) => {
-                if now >= t.window_start + cfg.creation_quota_window_seconds {
+                if now >= t.window_start.saturating_add(cfg.creation_quota_window_seconds) {
                     Ok((0, cfg.creation_quota_max))
                 } else {
                     let used = t.count;
@@ -7499,7 +7501,7 @@ fn check_and_update_creation_quota_by(
         });
 
     // Roll window if expired.
-    if now >= tracker.window_start + cfg.creation_quota_window_seconds {
+    if now >= tracker.window_start.saturating_add(cfg.creation_quota_window_seconds) {
         tracker.window_start = now;
         tracker.count = 0;
     }
