@@ -4481,10 +4481,9 @@ impl NavinShipment {
             validation::validate_hash(data_hash)?;
         }
 
-        // Reject already-paid checkpoints up front so the batch behaves like
-        // record_milestone (#1277): a duplicate must fail the whole batch
-        // atomically with MilestoneAlreadyPaid, not silently push a 0 payout
-        // while still consuming a unit of the milestone budget below.
+        // Reject already-paid checkpoints and payment checkpoints repeated in
+        // this batch so duplicates fail atomically with MilestoneAlreadyPaid.
+        let mut seen_payment_checkpoints: Vec<Symbol> = Vec::new(&env);
         for (checkpoint, _) in milestones.iter() {
             let already_paid = shipment
                 .paid_milestones
@@ -4492,6 +4491,20 @@ impl NavinShipment {
                 .any(|paid| paid == checkpoint);
             if already_paid {
                 return Err(NavinError::MilestoneAlreadyPaid);
+            }
+
+            let is_payment_checkpoint = shipment
+                .payment_milestones
+                .iter()
+                .any(|(payment_checkpoint, _)| payment_checkpoint == checkpoint);
+            if is_payment_checkpoint {
+                if seen_payment_checkpoints
+                    .iter()
+                    .any(|seen| seen == checkpoint)
+                {
+                    return Err(NavinError::MilestoneAlreadyPaid);
+                }
+                seen_payment_checkpoints.push_back(checkpoint.clone());
             }
         }
 
@@ -4511,8 +4524,8 @@ impl NavinShipment {
         let timestamp = env.ledger().timestamp();
         let mut mut_shipment = shipment;
         // #696 — per-milestone release amounts (0 for milestones that carry
-        // no payment or were already paid), mirroring the Vec<T> convention
-        // used by the other batch entry points (e.g. create_shipments_batch).
+        // no payment), mirroring the Vec<T> convention used by the other batch
+        // entry points (e.g. create_shipments_batch).
         let mut release_amounts: Vec<i128> = Vec::new(&env);
 
         for milestone_tuple in milestones.iter() {
@@ -4544,71 +4557,60 @@ impl NavinShipment {
             let mut released_this_milestone: i128 = 0;
 
             if let Some(idx) = found_index {
-                let mut already_paid = false;
-                for paid_symbol in mut_shipment.paid_milestones.iter() {
-                    if paid_symbol == checkpoint {
-                        already_paid = true;
-                        break;
+                // Enforce sequential ordering, matching release_milestone_payment
+                // and record_milestone: payment milestone `idx` can only pay out
+                // once all `idx` earlier payment milestones are completed. Within
+                // a batch, earlier milestones processed in this same call count,
+                // since each completed one is pushed to milestones_completed below.
+                if idx > 0 && (mut_shipment.milestones_completed.len() as usize) < idx {
+                    return Err(NavinError::InvalidStatus);
+                }
+
+                let payment_milestone = mut_shipment.payment_milestones.get(idx as u32).unwrap();
+
+                mut_shipment
+                    .milestones_completed
+                    .push_back(checkpoint.clone());
+                if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
+                    mut_shipment.paid_milestones.push_back(checkpoint.clone());
+                }
+
+                // #697 — recompute total percentage paid including this
+                // milestone. When it reaches 100%, release whatever
+                // escrow actually remains rather than the percentage-
+                // computed share: integer division in the per-milestone
+                // calculation below can leave 1-unit dust in escrow that
+                // would otherwise never be swept, permanently blocking
+                // finalize_if_settled's `escrow_amount == 0` check. This
+                // matches the dust-sweep already done by the
+                // single-milestone record_milestone path.
+                let mut total_pct_paid: u32 = 0;
+                for (m_sym, m_pct) in mut_shipment.payment_milestones.iter() {
+                    if mut_shipment.paid_milestones.iter().any(|p| p == m_sym) {
+                        total_pct_paid += m_pct;
                     }
                 }
 
-                if !already_paid {
-                    // Enforce sequential ordering, matching release_milestone_payment
-                    // and record_milestone: payment milestone `idx` can only pay out
-                    // once all `idx` earlier payment milestones are completed. Within
-                    // a batch, earlier milestones processed in this same call count,
-                    // since each completed one is pushed to milestones_completed below.
-                    if idx > 0 && (mut_shipment.milestones_completed.len() as usize) < idx {
-                        return Err(NavinError::InvalidStatus);
-                    }
+                let release_amount = if total_pct_paid == 100 {
+                    mut_shipment.escrow_amount
+                } else {
+                    checked_mul_div_i128(
+                        mut_shipment.total_escrow,
+                        payment_milestone.1 as i128,
+                        100,
+                    )?
+                };
 
-                    let payment_milestone =
-                        mut_shipment.payment_milestones.get(idx as u32).unwrap();
-
-                    mut_shipment
-                        .milestones_completed
-                        .push_back(checkpoint.clone());
-                    if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
-                        mut_shipment.paid_milestones.push_back(checkpoint.clone());
-                    }
-
-                    // #697 — recompute total percentage paid including this
-                    // milestone. When it reaches 100%, release whatever
-                    // escrow actually remains rather than the percentage-
-                    // computed share: integer division in the per-milestone
-                    // calculation below can leave 1-unit dust in escrow that
-                    // would otherwise never be swept, permanently blocking
-                    // finalize_if_settled's `escrow_amount == 0` check. This
-                    // matches the dust-sweep already done by the
-                    // single-milestone record_milestone path.
-                    let mut total_pct_paid: u32 = 0;
-                    for (m_sym, m_pct) in mut_shipment.payment_milestones.iter() {
-                        if mut_shipment.paid_milestones.iter().any(|p| p == m_sym) {
-                            total_pct_paid += m_pct;
-                        }
-                    }
-
-                    let release_amount = if total_pct_paid == 100 {
-                        mut_shipment.escrow_amount
-                    } else {
-                        checked_mul_div_i128(
-                            mut_shipment.total_escrow,
-                            payment_milestone.1 as i128,
-                            100,
-                        )?
-                    };
-
-                    events::emit_milestone_payment_released(
-                        &env,
-                        shipment_id,
-                        &checkpoint,
-                        release_amount,
-                        &mut_shipment.carrier,
-                        &mut_shipment.status,
-                    );
-                    internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
-                    released_this_milestone = release_amount;
-                }
+                events::emit_milestone_payment_released(
+                    &env,
+                    shipment_id,
+                    &checkpoint,
+                    release_amount,
+                    &mut_shipment.carrier,
+                    &mut_shipment.status,
+                );
+                internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
+                released_this_milestone = release_amount;
             }
 
             release_amounts.push_back(released_this_milestone);
