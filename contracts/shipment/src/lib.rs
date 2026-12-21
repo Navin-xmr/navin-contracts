@@ -272,8 +272,7 @@ fn extend_shipment_ttl_cached(env: &Env, shipment_id: u64, threshold: u32, exten
 /// live one; mutating entry points deliberately keep reading persistent
 /// storage only and still reject archived shipments.
 fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinError> {
-    storage::get_shipment(env, shipment_id)
-        .or_else(|| storage::get_archived_shipment(env, shipment_id))
+    storage::get_shipment_including_archived(env, shipment_id)
         .ok_or(NavinError::ShipmentNotFound)
 }
 
@@ -284,9 +283,7 @@ fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinE
 /// still a real shipment and reporting `ShipmentNotFound` for it would be
 /// misleading.
 fn require_shipment_exists(env: &Env, shipment_id: u64) -> Result<(), NavinError> {
-    if storage::get_shipment(env, shipment_id).is_none()
-        && storage::get_archived_shipment(env, shipment_id).is_none()
-    {
+    if storage::get_shipment_including_archived(env, shipment_id).is_none() {
         return Err(NavinError::ShipmentNotFound);
     }
     Ok(())
@@ -1242,7 +1239,7 @@ impl NavinShipment {
         shipment_id: u64,
     ) -> Result<Map<Symbol, Symbol>, NavinError> {
         require_initialized(&env)?;
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        if storage::get_shipment_including_archived(&env, shipment_id).is_none() {
             return Err(NavinError::ShipmentNotFound);
         }
         Ok(storage::get_shipment_metadata(&env, shipment_id))
@@ -3227,8 +3224,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_status(env: Env, shipment_id: u64) -> Result<ShipmentStatus, NavinError> {
         require_initialized(&env)?;
-        let mut shipment =
-            storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.status)
     }
 
@@ -3492,7 +3488,8 @@ impl NavinShipment {
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
                 let prereq_shipment =
-                    storage::get_shipment(&env, prereq_id).ok_or(NavinError::ShipmentNotFound)?;
+                    storage::get_shipment_including_archived(&env, prereq_id)
+                        .ok_or(NavinError::ShipmentNotFound)?;
                 if prereq_shipment.status != ShipmentStatus::Delivered {
                     return Err(NavinError::DependenciesNotMet);
                 }

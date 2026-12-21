@@ -608,19 +608,23 @@ fn extend_company_suspended_ttl(env: &Env, company: &Address) {
     }
 }
 
-/// Canonical single source of truth helper to retrieve a shipment by ID.
-/// Checks persistent storage first, then falls back to temporary archived storage.
-/// When an archived shipment is read, its TTL is refreshed to prevent silent eviction.
+/// Canonical helper to retrieve a shipment from persistent storage only.
+///
+/// Writers must use this so archived shipments cannot be silently resurrected
+/// into persistent storage by a mutating entrypoint.
 pub fn get_shipment(env: &Env, shipment_id: u64) -> Option<Shipment> {
-    // First check persistent storage (active shipments)
-    if let Some(shipment) = env
-        .storage()
+    env.storage()
         .persistent()
         .get(&DataKey::Shipment(shipment_id))
-    {
+}
+
+/// Read a shipment from persistent storage, falling back to the archived
+/// temporary copy. Read-only paths use this so archived shipments keep the
+/// same query surface as live ones.
+pub fn get_shipment_including_archived(env: &Env, shipment_id: u64) -> Option<Shipment> {
+    if let Some(shipment) = get_shipment(env, shipment_id) {
         return Some(shipment);
     }
-    // Fallback to archived (temporary) storage; refresh TTL on read
     get_archived_shipment(env, shipment_id)
 }
 
