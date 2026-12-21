@@ -3518,6 +3518,28 @@ impl NavinShipment {
             require_active_carrier(&env, &caller)?;
         }
 
+        // Guard: reject transitions out of Disputed status.
+        // Disputes must be resolved via resolve_dispute (admin-only).
+        if shipment.status == ShipmentStatus::Disputed {
+            return Err(NavinError::InvalidStatus);
+        }
+
+        // Guard: update_status may only transition to intermediate statuses.
+        // Terminal and settlement statuses must use dedicated entrypoints:
+        // - Delivered: use confirm_delivery or confirm_partial_delivery
+        // - Cancelled: use cancel_shipment or force_cancel_shipment
+        // - PartiallyRefunded: only result of resolve_dispute
+        // - PartiallyDelivered: only result of confirm_partial_delivery
+        match new_status {
+            ShipmentStatus::InTransit | ShipmentStatus::AtCheckpoint | ShipmentStatus::Disputed => {
+                // These are allowed for update_status
+            }
+            _ => {
+                // Delivered, Cancelled, PartiallyRefunded, PartiallyDelivered not allowed here
+                return Err(NavinError::InvalidStatus);
+            }
+        }
+
         // Idempotency: reject duplicate (shipment_id, new_status, data_hash) within the window.
         let mut payload = soroban_sdk::Bytes::new(&env);
         payload.append(&soroban_sdk::Bytes::from_array(

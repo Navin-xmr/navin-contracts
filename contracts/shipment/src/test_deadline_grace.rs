@@ -348,7 +348,7 @@ mod tests {
         client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
         // Avoid the per-address status-update rate limit between transitions.
         test_utils::set_ledger_time(&env, now + 100);
-        client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &data_hash);
+        client.confirm_delivery(&receiver, &id, &data_hash);
         assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Delivered);
 
         set_grace(&client, &admin, 300);
