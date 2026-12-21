@@ -84,10 +84,8 @@ pub struct ContractConfig {
     /// Default: 255 milestones per shipment.
     pub max_milestones_per_shipment: u32,
 
-    /// Maximum number of note events allowed per shipment.
-    /// Bounds the size of the append-only note log for payload growth control.
-    /// Must be >= 1 and <= 1000.
-    /// Default: 255 notes per shipment.
+    /// Reserved legacy field retained to preserve stored config layout. It has no effect.
+    /// Do not use for new note functionality.
     pub max_notes_per_shipment: u32,
 
     /// Maximum number of evidence hashes allowed per dispute (per shipment).

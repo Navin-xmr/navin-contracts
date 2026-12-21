@@ -1740,6 +1740,13 @@ pub fn set_company_shipment_limit(env: &Env, company: &Address, limit: u32) {
     extend_company_shipment_limit_ttl(env, company);
 }
 
+/// Remove a company-specific override so the global limit applies again.
+pub fn remove_company_shipment_limit(env: &Env, company: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::CompanyShipmentLimit(company.clone()));
+}
+
 /// Extend TTL for a company shipment limit entry.
 fn extend_company_shipment_limit_ttl(env: &Env, company: &Address) {
     let key = DataKey::CompanyShipmentLimit(company.clone());

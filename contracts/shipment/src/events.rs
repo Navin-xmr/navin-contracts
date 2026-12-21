@@ -1045,6 +1045,13 @@ pub fn emit_company_limit_updated(env: &Env, admin: &Address, company: &Address,
     );
 }
 
+pub fn emit_company_limit_removed(env: &Env, admin: &Address, company: &Address) {
+    env.events().publish(
+        (Symbol::new(env, "company_limit_removed"),),
+        (admin.clone(), company.clone()),
+    );
+}
+
 pub fn emit_carrier_suspended(env: &Env, admin: &Address, carrier: &Address) {
     env.events().publish(
         (Symbol::new(env, crate::event_topics::CARRIER_SUSPENDED),),
