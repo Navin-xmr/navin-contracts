@@ -234,6 +234,8 @@ pub enum DeliveryProofKey {
     /// Every partial-delivery confirmation hash for one shipment, oldest first.
     /// Index `i` is the `i`-th `confirm_partial_delivery` call.
     PartialLog(u64),
+    /// Cumulative percentage confirmed via `confirm_partial_delivery` slices (0..=100).
+    PartialPercent(u64),
 }
 
 /// Persistent key for checkpoint-backed milestone releases.
