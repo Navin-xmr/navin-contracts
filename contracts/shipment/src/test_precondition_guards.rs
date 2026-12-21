@@ -224,7 +224,7 @@ mod tests {
         client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &h2);
         test_utils::advance_past_rate_limit(&env);
         let h3 = make_hash(&env, 10);
-        client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &h3);
+        client.confirm_delivery(&receiver, &id, &h3);
 
         // Shipment is now finalized (auto-finalized on Delivered with no escrow) — further mutations should fail.
         let h5 = make_hash(&env, 12);

@@ -79,12 +79,7 @@ fn test_update_status_delivered_decrements_active_count_before_release() {
     );
 
     crate::test_utils::advance_past_rate_limit(&env);
-    client.update_status(
-        &carrier,
-        &shipment_id,
-        &crate::ShipmentStatus::Delivered,
-        &BytesN::from_array(&env, &[33u8; 32]),
-    );
+    client.confirm_delivery(&receiver, &shipment_id, &BytesN::from_array(&env, &[33u8; 32]));
 
     assert_eq!(client.get_active_shipment_count(&company), 0);
     client.release_escrow(&receiver, &shipment_id);
