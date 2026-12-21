@@ -89,6 +89,7 @@ So:
 | `DataKey::DeadlineWarningEmitted(u64)` | Persistent |
 | `DataKey::EscrowFreezeReasonByShipment(u64)` | Persistent |
 | `DataKey::ShipmentDependents(u64)` | Persistent |
+| `DataKey::ShipmentMetadata(u64)` | Persistent |
 | `DataKey::ArchivedShipment(u64)` | Temporary |
 
 ### Counters / Analytics / Limits

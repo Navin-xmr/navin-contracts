@@ -443,5 +443,70 @@
         }
       ]
     }
+  },
+  {
+    "error_enum_v0": {
+      "doc": "Error variants returned by the NFT contract.",
+      "name": "NftError",
+      "cases": [
+        { "doc": "Caller is not authorized to perform this action.", "name": "Unauthorized", "value": 1 },
+        { "doc": "The token does not exist.", "name": "TokenNotFound", "value": 2 },
+        { "doc": "The token is already minted.", "name": "TokenAlreadyExists", "value": 3 },
+        { "doc": "The caller is not the owner of the token.", "name": "NotOwner", "value": 4 },
+        { "doc": "The caller is not an approved operator for the token.", "name": "NotApproved", "value": 5 },
+        { "doc": "The token is not approved for burning.", "name": "NotBurnApproved", "value": 6 },
+        { "doc": "The contract is paused.", "name": "ContractPaused", "value": 7 },
+        { "doc": "The recipient address is invalid.", "name": "InvalidRecipient", "value": 8 },
+        { "doc": "The admin transfer is not pending.", "name": "NoPendingAdmin", "value": 9 },
+        { "doc": "The caller is not the proposed admin.", "name": "NotProposedAdmin", "value": 10 },
+        { "doc": "The base URI is invalid.", "name": "InvalidBaseUri", "value": 11 },
+        { "doc": "The token URI is invalid.", "name": "InvalidTokenUri", "value": 12 },
+        { "doc": "The token is already burned.", "name": "TokenBurned", "value": 13 },
+        { "doc": "The recipient list and token id list lengths differ.", "name": "LengthMismatch", "value": 14 },
+        { "doc": "The token id is invalid.", "name": "InvalidTokenId", "value": 15 },
+        { "doc": "The receiver hook rejected the transfer.", "name": "ReceiverRejected", "value": 16 },
+        { "doc": "The URI is invalid.", "name": "InvalidUri", "value": 17 },
+        { "doc": "The batch exceeds MAX_BATCH_SIZE.", "name": "BatchTooLarge", "value": 18 },
+        { "doc": "An account cannot approve itself as operator.", "name": "SelfApproval", "value": 19 },
+        { "doc": "The expiration ledger is not in the future.", "name": "InvalidExpirationLedger", "value": 20 },
+        { "doc": "The source and destination accounts are the same.", "name": "SameAccount", "value": 21 }
+      ]
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Emitted when a pending admin transfer is cancelled by the admin.",
+      "name": "AdminCancelled",
+      "topics": [
+        { "doc": "Topic constant ADMIN_CANCELLED.", "name": "ADMIN_CANCELLED", "type": "symbol" }
+      ],
+      "data": [
+        { "doc": "The admin that cancelled the transfer.", "name": "admin", "type": "address" }
+      ]
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Emitted when the contract is paused.",
+      "name": "Paused",
+      "topics": [
+        { "doc": "Topic constant PAUSED.", "name": "PAUSED", "type": "symbol" }
+      ],
+      "data": [
+        { "doc": "The admin that paused the contract.", "name": "admin", "type": "address" }
+      ]
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Emitted when the contract is unpaused.",
+      "name": "Unpaused",
+      "topics": [
+        { "doc": "Topic constant UNPAUSED.", "name": "UNPAUSED", "type": "symbol" }
+      ],
+      "data": [
+        { "doc": "The admin that unpaused the contract.", "name": "admin", "type": "address" }
+      ]
+    }
   }
 ]

@@ -350,6 +350,83 @@ pub(crate) fn persist_shipment(env: &Env, shipment: &Shipment) -> Result<(), Nav
     Ok(())
 }
 
+/// Shared dispute-opening helper used by every path that can move a shipment
+/// into `ShipmentStatus::Disputed` (`update_status`, `raise_dispute` and
+/// `report_condition_breach`).
+///
+/// Kept at module scope rather than inside the contract `impl` so it is a
+/// plain free function: it is not a contract entrypoint and cannot be invoked
+/// directly by external callers.
+fn open_dispute(
+    env: &Env,
+    mut shipment: Shipment,
+    caller: &Address,
+    data_hash: &BytesN<32>,
+) -> Result<(), NavinError> {
+    let old_status = shipment.status.clone();
+    shipment.status = ShipmentStatus::Disputed;
+    shipment.data_hash = data_hash.clone();
+    shipment.updated_at = env.ledger().timestamp();
+
+    if old_status != ShipmentStatus::Disputed {
+        storage::decrement_status_count(env, &old_status);
+        storage::increment_status_count(env, &ShipmentStatus::Disputed);
+    }
+
+    persist_shipment(env, &shipment)?;
+    storage::set_escrow_freeze_reason(env, shipment.id, &EscrowFreezeReason::Dispute);
+    extend_shipment_ttl(env, shipment.id);
+
+    events::emit_status_updated(env, shipment.id, &ShipmentStatus::Disputed, data_hash, caller);
+    events::emit_notification(
+        env,
+        &shipment.sender,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+    events::emit_notification(
+        env,
+        &shipment.receiver,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+    events::emit_notification(
+        env,
+        &shipment.carrier,
+        NotificationType::StatusChanged,
+        shipment.id,
+        data_hash,
+    );
+
+    Ok(())
+}
+
+/// Reject a Symbol that is empty or whitespace-only (Soroban equivalent).
+///
+/// In the Soroban SDK, `Symbol` permits only `[a-zA-Z0-9_]` characters, so
+/// literal whitespace cannot be constructed at all. The closest equivalent of
+/// a "whitespace-only" identifier is an empty Symbol, whose XDR encoding is
+/// exactly 8 bytes (4-byte type tag + 4-byte empty-length word). This helper
+/// returns `NavinError::InvalidSymbol` for such inputs and for Symbols that
+/// exceed the 12-character Stellar maximum, giving registration-adjacent paths
+/// a single canonical guard for malformed symbol inputs.
+pub(crate) fn validate_symbol_not_whitespace_only(
+    env: &Env,
+    sym: &Symbol,
+) -> Result<(), NavinError> {
+    let xdr = sym.to_xdr(env);
+    // 8 bytes → 0-character symbol (empty / whitespace-only equivalent).
+    if xdr.len() <= 8 {
+        return Err(NavinError::InvalidSymbol);
+    }
+    // > 20 bytes → more than 12 characters (exceeds Stellar Symbol limit).
+    if xdr.len() > 20 {
+        return Err(NavinError::InvalidSymbol);
+    }
+    Ok(())
+}
 pub(crate) fn checked_add_i128(a: i128, b: i128) -> Result<i128, NavinError> {
     a.checked_add(b).ok_or(NavinError::ArithmeticError)
 }
@@ -3426,7 +3503,7 @@ impl NavinShipment {
             storage::increment_status_count(&env, &new_status);
             finalize_if_settled(&env, &mut shipment);
 
-            Self::open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
+            open_dispute(&env, shipment.clone(), &caller, &data_hash)?;
 
             storage::set_last_status_update(&env, shipment_id, env.ledger().timestamp());
             storage::append_status_hash(&env, shipment_id, &new_status, &data_hash, &caller);
