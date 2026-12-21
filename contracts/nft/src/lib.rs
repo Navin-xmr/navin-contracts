@@ -364,55 +364,70 @@ impl NavinShipmentNft {
         strkey[0] == b'C'
     }
 
-    /// Burn a token. The admin may burn any token; an owner must have
-    /// approved the burn beforehand via `approve_burn`.
-    pub fn burn(env: Env, caller: Address, token_id: u64) -> Result<(), NftError> {
-        Self::require_not_paused(&env)?;
-        caller.require_auth();
+    /// Shared per-token burn logic: authorization, storage removal, and event.
+    ///
+    /// Returns the token's previous owner so the caller can account for the
+    /// supply change. The caller is responsible for updating `TokenCount`.
+    fn burn_token_inner(
+        env: &Env,
+        is_admin: bool,
+        caller: &Address,
+        token_id: u64,
+    ) -> Result<Address, NftError> {
+        let owner = Self::get_owner_inner(env, token_id)?;
 
-        let owner = Self::get_owner_inner(&env, token_id)?;
-        let admin = Self::get_admin_inner(&env)?;
-
-        if caller != owner && caller != admin {
+        if !is_admin && caller != &owner {
             return Err(NftError::NotOwner);
         }
-
-        // Check if burn is approved (unless caller is admin)
-        if caller != admin {
-            let burn_approved = env
+        if !is_admin
+            && !env
                 .storage()
                 .persistent()
                 .get(&NftKey::BurnApproved(token_id))
-                .unwrap_or(false);
-            if !burn_approved {
-                return Err(NftError::BurnNotApproved);
-            }
+                .unwrap_or(false)
+        {
+            return Err(NftError::BurnNotApproved);
         }
 
         env.storage().persistent().remove(&NftKey::Owner(token_id));
         env.storage()
             .persistent()
             .remove(&NftKey::BurnApproved(token_id));
-        Self::clear_approval(&env, &owner, token_id);
-        Self::remove_token_from_owner(&env, &owner, token_id)?;
+        Self::clear_approval(env, &owner, token_id);
+        Self::remove_token_from_owner(env, &owner, token_id)?;
+        Self::extend_persistent_ttl(env, &owner);
+
+        // Emit owner, not caller, so indexers know whose balance decreased.
+        env.events().publish(
+            (event_topics::BURN, event_topics::EVENT_SCHEMA_VERSION),
+            (token_id, owner.clone(), env.ledger().timestamp()),
+        );
+
+        Ok(owner)
+    }
+
+    /// Burn a token. The admin may burn any token; an owner must have
+    /// approved the burn beforehand via `approve_burn`.
+    pub fn burn(env: Env, caller: Address, token_id: u64) -> Result<(), NftError> {
+        Self::require_not_paused(&env)?;
+        caller.require_auth();
+
+        let admin = Self::get_admin_inner(&env)?;
+        let is_admin = caller == admin;
+
+        Self::burn_token_inner(&env, is_admin, &caller, token_id)?;
 
         let count: u64 = env
             .storage()
             .instance()
             .get(&NftKey::TokenCount)
             .unwrap_or(0);
-        if count > 0 {
-            env.storage()
-                .instance()
-                .set(&NftKey::TokenCount, &(count - 1));
-        }
+        let new_count = count.checked_sub(1).ok_or(NftError::Overflow)?;
+        env.storage()
+            .instance()
+            .set(&NftKey::TokenCount, &new_count);
 
-        env.events().publish(
-            (event_topics::BURN, event_topics::EVENT_SCHEMA_VERSION),
-            (token_id, caller, env.ledger().timestamp()),
-        );
         Self::extend_instance_ttl(&env);
-        Self::extend_persistent_ttl(&env, &owner);
         Ok(())
     }
 
@@ -431,44 +446,23 @@ impl NavinShipmentNft {
             return Err(NftError::BatchTooLarge);
         }
 
+        // Accumulate the decrement and write TokenCount once after the loop,
+        // matching the mint_batch pattern and avoiding repeated storage I/O.
+        let mut burned: u64 = 0;
         for token_id in token_ids.iter() {
-            let owner = Self::get_owner_inner(&env, token_id)?;
-            if !is_admin && caller != owner {
-                return Err(NftError::NotOwner);
-            }
-            if !is_admin
-                && !env
-                    .storage()
-                    .persistent()
-                    .get(&NftKey::BurnApproved(token_id))
-                    .unwrap_or(false)
-            {
-                return Err(NftError::BurnNotApproved);
-            }
-
-            env.storage().persistent().remove(&NftKey::Owner(token_id));
-            env.storage()
-                .persistent()
-                .remove(&NftKey::BurnApproved(token_id));
-            Self::clear_approval(&env, &owner, token_id);
-            Self::remove_token_from_owner(&env, &owner, token_id)?;
-
-            let count: u64 = env
-                .storage()
-                .instance()
-                .get(&NftKey::TokenCount)
-                .unwrap_or(0);
-            let new_count = count.checked_sub(1).ok_or(NftError::Overflow)?;
-            env.storage()
-                .instance()
-                .set(&NftKey::TokenCount, &new_count);
-            Self::extend_persistent_ttl(&env, &owner);
-
-            env.events().publish(
-                (event_topics::BURN, event_topics::EVENT_SCHEMA_VERSION),
-                (token_id, caller.clone(), env.ledger().timestamp()),
-            );
+            Self::burn_token_inner(&env, is_admin, &caller, token_id)?;
+            burned = burned.checked_add(1).ok_or(NftError::Overflow)?;
         }
+
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&NftKey::TokenCount)
+            .unwrap_or(0);
+        let new_count = count.checked_sub(burned).ok_or(NftError::Overflow)?;
+        env.storage()
+            .instance()
+            .set(&NftKey::TokenCount, &new_count);
 
         env.events().publish(
             (event_topics::BURN_BATCH, event_topics::EVENT_SCHEMA_VERSION),
