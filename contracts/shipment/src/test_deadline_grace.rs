@@ -460,4 +460,110 @@ mod tests {
             "check_deadline on a non-existent shipment must return ShipmentNotFound"
         );
     }
+
+    // ── #1355: deposit_escrow deadline + grace enforcement ────────────────────
+
+    /// Helper using a real Stellar Asset Contract so token and fee movements
+    /// can be asserted precisely.
+    fn setup_with_real_token() -> (
+        Env,
+        NavinShipmentClient<'static>,
+        Address,
+        soroban_sdk::token::Client<'static>,
+        soroban_sdk::token::StellarAssetClient<'static>,
+    ) {
+        let (env, admin) = test_utils::setup_env();
+        let token_admin = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(token_admin);
+        let token_id = sac.address();
+        let token_client = soroban_sdk::token::Client::new(&env, &token_id);
+        let token_admin_client = soroban_sdk::token::StellarAssetClient::new(&env, &token_id);
+
+        let contract_id = env.register(NavinShipment, ());
+        let client = NavinShipmentClient::new(&env, &contract_id);
+        client.initialize(&admin, &token_id);
+        (env, client, admin, token_client, token_admin_client)
+    }
+
+    /// Depositing at or after `deadline + deadline_grace_seconds` must fail
+    /// with `InvalidShipmentDeadline`, leaving company, contract, and treasury
+    /// balances untouched even when a platform fee is configured.
+    #[test]
+    fn deposit_escrow_rejected_at_and_after_expiry_moves_no_tokens_or_fees() {
+        use crate::NavinError;
+
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let treasury = Address::generate(&env);
+        client.set_platform_fee(&admin, &1_000, &treasury); // 10% max fee
+
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let id = create_with_deadline(&env, &client, &admin, 0x51, deadline);
+        let company = client.get_shipment(&id).sender;
+
+        let initial_balance = 10_000_000i128;
+        token_admin_client.mint(&company, &initial_balance);
+
+        // Exactly at the expiry limit (deadline + grace): rejected.
+        test_utils::set_ledger_time(&env, deadline + grace);
+        let at_limit = client.try_deposit_escrow(&company, &id, &5_000_000);
+        assert_eq!(at_limit, Err(Ok(NavinError::InvalidShipmentDeadline)));
+
+        // Strictly past the expiry limit: rejected.
+        test_utils::set_ledger_time(&env, deadline + grace + 50);
+        let past_limit = client.try_deposit_escrow(&company, &id, &5_000_000);
+        assert_eq!(past_limit, Err(Ok(NavinError::InvalidShipmentDeadline)));
+
+        // No tokens, fees, escrow, or settlements moved.
+        assert_eq!(token_client.balance(&company), initial_balance);
+        assert_eq!(token_client.balance(&treasury), 0);
+        assert_eq!(token_client.balance(&client.address), 0);
+        assert_eq!(client.get_escrow_balance(&id), 0);
+        assert_eq!(client.get_settlement_count(), 0);
+    }
+
+    /// A deposit one second before the expiry limit must succeed.
+    #[test]
+    fn deposit_escrow_one_second_before_expiry_limit_succeeds() {
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let id = create_with_deadline(&env, &client, &admin, 0x52, deadline);
+        let company = client.get_shipment(&id).sender;
+        token_admin_client.mint(&company, &5_000_000);
+
+        test_utils::set_ledger_time(&env, deadline + grace - 1);
+        client.deposit_escrow(&company, &id, &5_000_000);
+
+        assert_eq!(client.get_escrow_balance(&id), 5_000_000);
+        assert_eq!(token_client.balance(&client.address), 5_000_000);
+    }
+
+    /// A deposit inside the grace period (past `deadline` but before
+    /// `deadline + grace`) must succeed.
+    #[test]
+    fn deposit_escrow_inside_grace_period_succeeds() {
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let id = create_with_deadline(&env, &client, &admin, 0x53, deadline);
+        let company = client.get_shipment(&id).sender;
+        token_admin_client.mint(&company, &2_000_000);
+
+        // Past deadline, still inside grace window.
+        test_utils::set_ledger_time(&env, deadline + 100);
+        client.deposit_escrow(&company, &id, &2_000_000);
+
+        assert_eq!(client.get_escrow_balance(&id), 2_000_000);
+        assert_eq!(token_client.balance(&client.address), 2_000_000);
+    }
 }

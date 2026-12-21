@@ -367,6 +367,7 @@ fn open_dispute(
     shipment.status = ShipmentStatus::Disputed;
     shipment.data_hash = data_hash.clone();
     shipment.updated_at = env.ledger().timestamp();
+    shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
 
     if old_status != ShipmentStatus::Disputed {
         storage::decrement_status_count(env, &old_status);
@@ -473,6 +474,19 @@ pub(crate) fn checked_sub_escrow(a: i128, b: i128) -> Result<i128, NavinError> {
         return Err(NavinError::ArithmeticError);
     }
     Ok(res)
+}
+
+/// Return whether the current ledger timestamp has reached or passed a
+/// shipment's effective expiry boundary (`deadline + deadline_grace_seconds`).
+///
+/// Shared by `check_deadline` and `deposit_escrow` so both enforce the exact
+/// same expiry threshold and cannot drift apart (#1355).
+fn is_shipment_expired(env: &Env, shipment: &Shipment) -> bool {
+    let config = config::get_config(env);
+    let expiry_threshold = shipment
+        .deadline
+        .saturating_add(config.deadline_grace_seconds);
+    env.ledger().timestamp() >= expiry_threshold
 }
 
 fn internal_release_escrow(
@@ -1249,7 +1263,11 @@ impl NavinShipment {
     }
 
     /// Get the current integration nonce for a shipment.
-    /// Nonce increments on critical transitions like status changes and escrow movements.
+    ///
+    /// Rule: each critical state-changing entrypoint (status transition,
+    /// escrow deposit/release/refund, milestone payout, carrier handoff, or
+    /// metadata update) increments `integration_nonce` by exactly 1 per call,
+    /// regardless of whether escrow funds also move during that call.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -3251,6 +3269,8 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment is untracked.
     /// * `NavinError::InvalidStatus` - If shipment is not in `Created` status.
     /// * `NavinError::EscrowLocked` - If escrow is already deposited for shipment.
+    /// * `NavinError::InvalidShipmentDeadline` - If the ledger timestamp has reached or
+    ///   passed `deadline + deadline_grace_seconds` (the shipment has already expired).
     ///
     /// # Examples
     ///
@@ -3308,6 +3328,10 @@ impl NavinShipment {
 
             if shipment.escrow_amount > 0 {
                 return Err(NavinError::EscrowLocked);
+            }
+
+            if is_shipment_expired(&env, &shipment) {
+                return Err(NavinError::InvalidShipmentDeadline);
             }
 
             // Get token contract address
@@ -3403,12 +3427,16 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::ShipmentNotFound` - If shipment doesn't exist.
+    /// * `NavinError::ShipmentNotFound` - If shipment doesn't exist (or a prerequisite
+    ///   cannot be found when transitioning from `Created` to `InTransit`).
     /// * `NavinError::Unauthorized` - If caller is neither the carrier nor admin.
     /// * `NavinError::InvalidHash` - If data_hash is all zeros.
     /// * `NavinError::CarrierSuspended` - If the assigned carrier is suspended.
     /// * `NavinError::RateLimitExceeded` - If status was updated too recently (unless Admin).
     /// * `NavinError::InvalidStatus` - If transitioning to an improperly sequenced state.
+    /// * `NavinError::DependenciesNotMet` - If transitioning from `Created` to `InTransit`
+    ///   while any prerequisite shipment is not yet `Delivered`. Later returns to
+    ///   `InTransit` (such as `AtCheckpoint` -> `InTransit`) do not re-check prerequisites.
     ///
     /// # Examples
     /// ```rust
@@ -3486,8 +3514,12 @@ impl NavinShipment {
         crate::validate_shipment_transition(&shipment.status, &new_status)?;
 
         // Prerequisite shipments (added via `add_shipment_dependency`) must all
-        // be Delivered before this shipment may advance to InTransit.
-        if new_status == ShipmentStatus::InTransit {
+        // be Delivered when the shipment first leaves `Created` for `InTransit`.
+        // Later returns to `InTransit` (e.g. `AtCheckpoint -> InTransit`) are
+        // already on the road and must not re-check prerequisites, which could
+        // otherwise block a live leg if a delivered prerequisite was archived
+        // and later expired from temporary storage (#1357).
+        if shipment.status == ShipmentStatus::Created && new_status == ShipmentStatus::InTransit {
             let prereqs = storage::get_shipment_dependents(&env, shipment_id);
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
@@ -4025,7 +4057,13 @@ impl NavinShipment {
         extend_shipment_ttl(&env, shipment_id);
 
         let remaining_escrow = shipment.escrow_amount;
-        internal_release_escrow(&env, &mut shipment, remaining_escrow)?;
+        if remaining_escrow > 0 {
+            // `internal_release_escrow` increments `integration_nonce` once for this call.
+            internal_release_escrow(&env, &mut shipment, remaining_escrow)?;
+        } else {
+            // Increment once per call even when no escrow remains to release (#1356).
+            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
+        }
 
         finalize_if_settled(&env, &mut shipment);
         persist_shipment(&env, &shipment)?;
@@ -4290,9 +4328,14 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::Unauthorized` - If caller isn't a Carrier role.
+    /// * `NavinError::ContractPaused` - If the contract is paused.
+    /// * `NavinError::Unauthorized` - If caller isn't the assigned Carrier.
+    /// * `NavinError::CarrierSuspended` - If the assigned carrier is suspended.
     /// * `NavinError::InvalidHash` - If data_hash is all zeros.
     /// * `NavinError::ShipmentNotFound` - If tracking context specifies an invalid shipment.
+    /// * `NavinError::ShipmentFinalized` - If the shipment is already finalized.
+    /// * `NavinError::GeofenceLimitExceeded` - If the per-shipment geofence event cap
+    ///   (`MAX_GEOFENCE_EVENTS_PER_SHIPMENT`) has been reached.
     ///
     /// # Examples
     /// ```rust
@@ -4312,7 +4355,7 @@ impl NavinShipment {
         require_active_carrier(&env, &carrier)?;
 
         // Verify shipment exists and carrier is assigned
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4324,7 +4367,14 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        // Enforce per-shipment geofence event cap (#1354)
+        let current_geofence_count = storage::get_geofence_event_count(&env, shipment_id);
+        if current_geofence_count >= types::MAX_GEOFENCE_EVENTS_PER_SHIPMENT {
+            return Err(NavinError::GeofenceLimitExceeded);
+        }
+
         events::emit_geofence_event(&env, shipment_id, zone_type, &data_hash, &carrier);
+        storage::increment_geofence_event_count(&env, shipment_id);
 
         Ok(())
     }
@@ -6248,6 +6298,27 @@ impl NavinShipment {
         proposals::propose_action_inner(&env, &proposer, &action, None)
     }
 
+    /// Register a prerequisite shipment (`prereq_id`) that must be `Delivered`
+    /// before `dependent_id` can first leave `Created` for `InTransit`.
+    ///
+    /// Dependencies can only be added while `dependent_id` is still in `Created`
+    /// status so a company cannot retroactively block a shipment that is already
+    /// in transit (#1357).
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `company` - Company address owning both shipments.
+    /// * `dependent_id` - Shipment that must wait for the prerequisite.
+    /// * `prereq_id` - Prerequisite shipment that must reach `Delivered` first.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ContractPaused` - If the contract is paused.
+    /// * `NavinError::Unauthorized` - If caller is not a Company or does not own both shipments.
+    /// * `NavinError::ShipmentNotFound` - If either shipment does not exist.
+    /// * `NavinError::InvalidStatus` - If `dependent_id` is no longer in `Created` status.
+    /// * `NavinError::CircularDependency` - If `dependent_id == prereq_id` or adding the link
+    ///   would create a cycle.
     pub fn add_shipment_dependency(
         env: Env,
         company: Address,
@@ -6279,6 +6350,11 @@ impl NavinShipment {
         // which leaks their delivery state through your shipment's liveness.
         if dependent.sender != company || prereq.sender != company {
             return Err(NavinError::Unauthorized);
+        }
+
+        // Dependencies apply only to the initial `Created -> InTransit` departure (#1357).
+        if dependent.status != ShipmentStatus::Created {
+            return Err(NavinError::InvalidStatus);
         }
 
         if would_create_cycle(&env, dependent_id, prereq_id) {
@@ -6821,12 +6897,7 @@ impl NavinShipment {
         let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
-        let config = config::get_config(&env);
-        let expiry_threshold = shipment
-            .deadline
-            .saturating_add(config.deadline_grace_seconds);
-
-        if env.ledger().timestamp() < expiry_threshold {
+        if !is_shipment_expired(&env, &shipment) {
             return Err(NavinError::NotExpired);
         }
 

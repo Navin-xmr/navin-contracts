@@ -285,4 +285,192 @@ mod tests {
         let updated_at_after = client.get_shipment_updated_at(&id);
         assert!(updated_at_after >= created_at);
     }
+
+    // ── Prerequisite checks on first departure only (issue #1357) ────────────
+
+    #[test]
+    fn first_departure_is_blocked_by_undelivered_prerequisite() {
+        let (env, client, _admin, company, carrier) = setup();
+        let deadline = future_deadline(&env);
+        crate::test_utils::allow_carrier(&client, &company, &carrier);
+
+        let prereq_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 30),
+            &Vec::new(&env),
+            &deadline,
+        );
+        let dependent_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 31),
+            &Vec::new(&env),
+            &deadline,
+        );
+
+        client.add_shipment_dependency(&company, &dependent_id, &prereq_id);
+
+        // First departure (Created -> InTransit) must fail while prerequisite is undelivered.
+        let blocked = client.try_update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 32),
+        );
+        assert_eq!(blocked, Err(Ok(NavinError::DependenciesNotMet)));
+
+        // Deliver the prerequisite; first departure now succeeds.
+        client.update_status(
+            &carrier,
+            &prereq_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 33),
+        );
+        test_utils::advance_past_rate_limit(&env);
+        client.update_status(
+            &carrier,
+            &prereq_id,
+            &ShipmentStatus::Delivered,
+            &make_hash(&env, 34),
+        );
+        test_utils::advance_past_rate_limit(&env);
+
+        client.update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 35),
+        );
+        assert_eq!(
+            client.get_shipment_status(&dependent_id),
+            ShipmentStatus::InTransit
+        );
+    }
+
+    #[test]
+    fn checkpoint_return_to_in_transit_ignores_prerequisite_state() {
+        let (env, client, admin, company, carrier) = setup();
+        let deadline = env.ledger().timestamp() + 100 * 86_400;
+        crate::test_utils::allow_carrier(&client, &company, &carrier);
+
+        let prereq_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 40),
+            &Vec::new(&env),
+            &deadline,
+        );
+        let dependent_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 41),
+            &Vec::new(&env),
+            &deadline,
+        );
+
+        client.add_shipment_dependency(&company, &dependent_id, &prereq_id);
+
+        // Deliver and archive the prerequisite.
+        client.update_status(
+            &carrier,
+            &prereq_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 42),
+        );
+        test_utils::advance_past_rate_limit(&env);
+        client.update_status(
+            &carrier,
+            &prereq_id,
+            &ShipmentStatus::Delivered,
+            &make_hash(&env, 43),
+        );
+        client.archive_shipment(&admin, &prereq_id);
+
+        // Dependent departs Created -> InTransit -> AtCheckpoint.
+        test_utils::advance_past_rate_limit(&env);
+        client.update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 44),
+        );
+        test_utils::advance_past_rate_limit(&env);
+        client.update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::AtCheckpoint,
+            &make_hash(&env, 45),
+        );
+
+        // Simulate the archived prerequisite expiring from temporary storage,
+        // and also attach an undelivered prerequisite directly in storage to
+        // prove AtCheckpoint -> InTransit does not inspect prerequisites at all.
+        let undelivered_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 46),
+            &Vec::new(&env),
+            &deadline,
+        );
+        env.as_contract(&client.address, || {
+            env.storage()
+                .temporary()
+                .remove(&crate::types::DataKey::ArchivedShipment(prereq_id));
+            crate::storage::set_shipment_dependency(&env, dependent_id, undelivered_id);
+        });
+
+        // Returning from AtCheckpoint -> InTransit must succeed regardless of
+        // prerequisite state (expired/missing or undelivered).
+        test_utils::advance_past_rate_limit(&env);
+        client.update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 47),
+        );
+        assert_eq!(
+            client.get_shipment_status(&dependent_id),
+            ShipmentStatus::InTransit
+        );
+    }
+
+    #[test]
+    fn add_shipment_dependency_rejects_in_transit_dependent_with_invalid_status() {
+        let (env, client, _admin, company, carrier) = setup();
+        let deadline = future_deadline(&env);
+        crate::test_utils::allow_carrier(&client, &company, &carrier);
+
+        let prereq_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 50),
+            &Vec::new(&env),
+            &deadline,
+        );
+        let dependent_id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &make_hash(&env, 51),
+            &Vec::new(&env),
+            &deadline,
+        );
+
+        client.update_status(
+            &carrier,
+            &dependent_id,
+            &ShipmentStatus::InTransit,
+            &make_hash(&env, 52),
+        );
+
+        let result = client.try_add_shipment_dependency(&company, &dependent_id, &prereq_id);
+        assert_eq!(result, Err(Ok(NavinError::InvalidStatus)));
+    }
 }

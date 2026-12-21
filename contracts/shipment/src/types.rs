@@ -245,6 +245,24 @@ pub enum MilestoneKey {
     CheckpointRecorded(u64, Symbol),
 }
 
+/// Storage keys for per-shipment geofence event tracking (issue #1354).
+///
+/// Kept separate from [`DataKey`] because `DataKey` is already at the
+/// `#[contracttype]` case limit (see [`DisputeKey`], [`SettlementKey`],
+/// [`StatusHashKey`], and [`DeliveryProofKey`]).
+#[contracttype(export = false)]
+pub enum GeofenceKey {
+    /// Counter for geofence events emitted for a shipment.
+    GeofenceEventCount(u64),
+}
+
+/// Maximum number of geofence events allowed per shipment (issue #1354).
+///
+/// Matches the default per-shipment cap used by sibling event guards
+/// (`max_milestones_per_shipment`, `max_breaches_per_shipment`) while avoiding
+/// a layout change to on-chain [`crate::config::ContractConfig`] storage.
+pub const MAX_GEOFENCE_EVENTS_PER_SHIPMENT: u32 = 255;
+
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
 ///
 /// Each partial confirmation releases at least 1% of the total escrow and the
