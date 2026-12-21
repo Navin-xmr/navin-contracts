@@ -2097,7 +2097,7 @@ impl NavinShipment {
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the guardian address.
-    pub fn remove_guardian(env: Env, admin: Address, guardian: Address) -> Result<(), NavinError> {
+    pub fn remove_guardian(env: Env, _admin: Address, guardian: Address) -> Result<(), NavinError> {
         // Check that the guardian address holds the Guardian role before revoking.
         // Without this check `remove_guardian(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -2112,7 +2112,7 @@ impl NavinShipment {
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the operator address.
-    pub fn remove_operator(env: Env, admin: Address, operator: Address) -> Result<(), NavinError> {
+    pub fn remove_operator(env: Env, _admin: Address, operator: Address) -> Result<(), NavinError> {
         // Check that the operator address holds the Operator role before revoking.
         // Without this check `remove_operator(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -3112,7 +3112,7 @@ impl NavinShipment {
         if storage::is_shipment_archived(&env, shipment_id) {
             return Err(NavinError::ShipmentAlreadyCompleted);
         }
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         if shipment.status != ShipmentStatus::Delivered
             && shipment.status != ShipmentStatus::Cancelled
@@ -3146,7 +3146,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_creator(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3164,7 +3164,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_receiver(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.receiver)
     }
 
@@ -3179,7 +3179,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of creation.
     pub fn get_shipment_created_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.created_at)
     }
 
@@ -3191,7 +3191,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_sender(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.sender)
     }
 
@@ -3205,7 +3205,7 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Ledger timestamp of the last update.
     pub fn get_shipment_updated_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.updated_at)
     }
 
@@ -3216,7 +3216,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_carrier(env: Env, shipment_id: u64) -> Result<Address, NavinError> {
         require_initialized(&env)?;
-        let mut shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.carrier)
     }
 
@@ -3227,7 +3227,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_status(env: Env, shipment_id: u64) -> Result<ShipmentStatus, NavinError> {
         require_initialized(&env)?;
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         Ok(shipment.status)
     }
@@ -4312,7 +4312,7 @@ impl NavinShipment {
         require_active_carrier(&env, &carrier)?;
 
         // Verify shipment exists and carrier is assigned
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4367,7 +4367,7 @@ impl NavinShipment {
         require_role(&env, &carrier, Role::Carrier)?;
         require_active_carrier(&env, &carrier)?;
 
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4383,7 +4383,14 @@ impl NavinShipment {
             return Err(NavinError::InvalidTimestamp);
         }
 
-        events::emit_eta_updated(&env, shipment_id, eta_timestamp, &data_hash, &carrier);
+        events::emit_eta_updated(
+            &env,
+            shipment_id,
+            &shipment.status,
+            eta_timestamp,
+            &data_hash,
+            &carrier,
+        );
 
         Ok(())
     }
@@ -4427,7 +4434,7 @@ impl NavinShipment {
         require_active_carrier(&env, &carrier)?;
 
         // Verify shipment exists, carrier is assigned, and status
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4468,7 +4475,14 @@ impl NavinShipment {
         // increments the milestone event count used by the payload-size guard
         // above — do not increment it again here, or every milestone would
         // consume two units of the configured budget instead of one.
-        events::emit_milestone_recorded(&env, shipment_id, &checkpoint, &data_hash, &carrier);
+        events::emit_milestone_recorded(
+            &env,
+            shipment_id,
+            &shipment.status,
+            &checkpoint,
+            &data_hash,
+            &carrier,
+        );
 
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
@@ -4603,7 +4617,7 @@ impl NavinShipment {
         }
 
         // Verify shipment exists, carrier is assigned, and status
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -4687,7 +4701,14 @@ impl NavinShipment {
             // Emit one event per milestone (Hash-and-Emit pattern). This also
             // increments the milestone event count used by the payload-size
             // guard above — do not increment it again here.
-            events::emit_milestone_recorded(&env, shipment_id, &checkpoint, &data_hash, &carrier);
+            events::emit_milestone_recorded(
+                &env,
+                shipment_id,
+                &mut_shipment.status,
+                &checkpoint,
+                &data_hash,
+                &carrier,
+            );
 
             // Check for milestone-based payments
             let mut found_index = None;
@@ -5773,7 +5794,7 @@ impl NavinShipment {
         require_role(&env, &current_carrier, Role::Carrier)?;
         require_role(&env, &new_carrier, Role::Carrier)?;
 
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -5829,6 +5850,7 @@ impl NavinShipment {
         events::emit_handoff_milestone_recorded(
             &env,
             shipment_id,
+            &shipment.status,
             &symbol_short!("handoff"),
             &handoff_hash,
             &current_carrier,
@@ -6749,7 +6771,7 @@ impl NavinShipment {
         let _ = data_hash; // caller-supplied hash is intentionally ignored
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         if shipment.finalized
             || matches!(
@@ -7147,6 +7169,7 @@ impl NavinShipment {
 
         events::emit_circuit_breaker_config_updated(
             &env,
+            &admin,
             config.failure_threshold,
             config.recovery_timeout,
             config.half_open_max_requests,

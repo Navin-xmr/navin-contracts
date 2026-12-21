@@ -62,6 +62,11 @@ pub struct AuditLogEntry {
     pub target: Address,
     /// Timestamp of the event
     pub timestamp: u64,
+    /// Role involved in the action, when the entry records a role change.
+    /// Only `Role*` event types carry a role; all other entry types store the
+    /// zero-initialised `Role` variant, so entries written before this field
+    /// existed (which lacked it entirely) read back without a panic.
+    pub role: Role,
 }
 
 /// Log a role assignment event
@@ -79,7 +84,7 @@ pub fn log_role_assigned(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -90,6 +95,7 @@ pub fn log_role_assigned(
         actor: admin.clone(),
         target: target.clone(),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -113,7 +119,7 @@ pub fn log_role_revoked(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -124,6 +130,7 @@ pub fn log_role_revoked(
         actor: admin.clone(),
         target: target.clone(),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -147,7 +154,7 @@ pub fn log_role_suspended(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -158,6 +165,7 @@ pub fn log_role_suspended(
         actor: admin.clone(),
         target: target.clone(),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -181,7 +189,7 @@ pub fn log_role_reactivated(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -192,6 +200,7 @@ pub fn log_role_reactivated(
         actor: admin.clone(),
         target: target.clone(),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -224,6 +233,7 @@ pub fn log_admin_transferred(
         actor: old_admin.clone(),
         target: new_admin.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -258,6 +268,7 @@ pub fn log_carrier_whitelisted(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -292,6 +303,7 @@ pub fn log_carrier_unwhitelisted(
         actor: actor.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -324,6 +336,7 @@ pub fn log_company_suspended(
         actor: admin.clone(),
         target: company.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -356,6 +369,7 @@ pub fn log_company_reactivated(
         actor: admin.clone(),
         target: company.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -388,6 +402,7 @@ pub fn log_carrier_suspended(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -420,6 +435,7 @@ pub fn log_carrier_reactivated(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -729,6 +745,7 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
             entry.actor.clone(),
             entry.target.clone(),
             entry.timestamp,
+            entry.role.clone(),
         ),
     );
 }
@@ -765,6 +782,7 @@ mod tests {
         let entry = AuditLogEntry {
             entry_id: 1,
             event_type: AuditEventType::RoleAssigned,
+            role: Role::Company,
             actor: Address::from_str(
                 &env,
                 "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
