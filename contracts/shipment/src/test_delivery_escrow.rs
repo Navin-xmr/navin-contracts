@@ -79,7 +79,11 @@ fn test_update_status_delivered_decrements_active_count_before_release() {
     );
 
     crate::test_utils::advance_past_rate_limit(&env);
-    client.confirm_delivery(&receiver, &shipment_id, &BytesN::from_array(&env, &[33u8; 32]));
+    client.confirm_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[33u8; 32]),
+    );
 
     assert_eq!(client.get_active_shipment_count(&company), 0);
     client.release_escrow(&receiver, &shipment_id);
@@ -292,7 +296,7 @@ fn test_resolve_dispute_partial_refund() {
 
     let shipment = client.get_shipment(&shipment_id);
     assert_eq!(shipment.status, crate::ShipmentStatus::PartiallyRefunded);
-    assert_eq!(shipment.finalized, true);
+    assert!(shipment.finalized);
     assert_eq!(shipment.escrow_amount, 0);
 }
 

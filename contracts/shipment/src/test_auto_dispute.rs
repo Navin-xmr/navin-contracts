@@ -477,11 +477,12 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
     // Verify that escrow_frozen event was emitted by checking the event log
     let events = env.events().all();
     let escrow_frozen_found = events.iter().any(|(_contract, topics, _data)| {
-        topics.get(0).map_or(false, |topic| {
-            Symbol::try_from_val(&env, &topic)
-                .map(|symbol| symbol == Symbol::new(&env, "escrow_frozen"))
-                .unwrap_or(false)
-        })
+        matches!(
+            topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok()),
+            Some(symbol) if symbol == Symbol::new(&env, "escrow_frozen")
+        )
     });
     assert!(
         escrow_frozen_found,
@@ -520,10 +521,13 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
         &Severity::Critical,
         &breach_hash,
     );
-    
+
     // The shipment is finalized, so the call must fail with ShipmentFinalized (error 38)
-    assert_eq!(result, Err(Ok(NavinError::ShipmentFinalized)),
-               "report_condition_breach must fail on finalized (Delivered) shipment");
+    assert_eq!(
+        result,
+        Err(Ok(NavinError::ShipmentFinalized)),
+        "report_condition_breach must fail on finalized (Delivered) shipment"
+    );
 
     // The status must remain Delivered
     let shipment = client.get_shipment(&id);
