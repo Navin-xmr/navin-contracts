@@ -52,6 +52,9 @@ mod storage;
 #[cfg(test)]
 mod test_archived_getters;
 mod test_dependency_resolution;
+mod test_dispute_freeze_clear;
+mod test_dependency_resolution;
+mod test_dispute_freeze_clear;
 #[cfg(test)]
 mod test_audit_trail;
 #[cfg(test)]
@@ -589,6 +592,10 @@ fn apply_settlement_status(
     if old_status != next_status {
         storage::decrement_status_count(env, &old_status);
         storage::increment_status_count(env, &next_status);
+
+        if old_status == ShipmentStatus::Disputed && next_status != ShipmentStatus::Disputed {
+            storage::clear_escrow_freeze_reason(env, shipment.id);
+        }
 
         if old_status != ShipmentStatus::Cancelled
             && (next_status == ShipmentStatus::Cancelled

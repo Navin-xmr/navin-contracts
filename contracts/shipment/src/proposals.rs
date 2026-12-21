@@ -252,6 +252,10 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             shipment.updated_at = env.ledger().timestamp();
             shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
 
+            if old_status == ShipmentStatus::Disputed {
+                storage::clear_escrow_freeze_reason(env, shipment_id);
+            }
+
             storage::decrement_status_count(env, &old_status);
             storage::increment_status_count(env, &shipment.status);
             storage::decrement_active_shipment_count(env, &shipment.sender);
@@ -311,6 +315,10 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             shipment.status = ShipmentStatus::Cancelled;
             shipment.updated_at = env.ledger().timestamp();
             shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
+
+            if old_status == ShipmentStatus::Disputed {
+                storage::clear_escrow_freeze_reason(env, shipment_id);
+            }
 
             storage::decrement_status_count(env, &old_status);
             storage::increment_status_count(env, &shipment.status);

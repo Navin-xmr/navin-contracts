@@ -886,6 +886,13 @@ pub fn set_escrow_freeze_reason(env: &Env, shipment_id: u64, reason: &EscrowFree
         .set(&escrow_freeze_reason_key(shipment_id), reason);
 }
 
+/// Clear the latest escrow freeze reason code for a shipment.
+pub fn clear_escrow_freeze_reason(env: &Env, shipment_id: u64) {
+    env.storage()
+        .persistent()
+        .remove(&escrow_freeze_reason_key(shipment_id));
+}
+
 /// Remove escrow for a shipment from persistent storage.
 ///
 /// # Arguments
