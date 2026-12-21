@@ -959,22 +959,28 @@ impl NavinShipmentNft {
         Ok(())
     }
 
+    /// Returns the number of tokens held by `owner` without writing to storage.
+    ///
+    /// Owners without a stored `OwnerTokenCount` entry fall back to the length
+    /// of their `OwnerTokens` list, then to 0. The count is only persisted by
+    /// `add_token_to_owner` and `remove_token_from_owner`, so read-only queries
+    /// such as `balance_of` never create entries for arbitrary addresses.
     fn get_owner_token_count(env: &Env, owner: &Address) -> u64 {
-        let key = NftKey::OwnerTokenCount(owner.clone());
-        if let Some(count) = env.storage().persistent().get(&key) {
+        if let Some(count) = env
+            .storage()
+            .persistent()
+            .get(&NftKey::OwnerTokenCount(owner.clone()))
+        {
             return count;
         }
 
         // Backfill counts for owners that already held tokens before this key
         // was introduced.
-        let count = env
-            .storage()
+        env.storage()
             .persistent()
             .get::<_, Vec<u64>>(&NftKey::OwnerTokens(owner.clone()))
             .map(|tokens| tokens.len() as u64)
-            .unwrap_or(0);
-        env.storage().persistent().set(&key, &count);
-        count
+            .unwrap_or(0)
     }
 
     fn add_token_to_owner(env: &Env, owner: &Address, token_id: u64) -> Result<(), NftError> {
@@ -1020,9 +1026,15 @@ impl NavinShipmentNft {
                 .persistent()
                 .set(&NftKey::OwnerTokens(owner.clone()), &new_tokens);
         }
-        env.storage()
-            .persistent()
-            .set(&NftKey::OwnerTokenCount(owner.clone()), &count);
+        if count == 0 {
+            env.storage()
+                .persistent()
+                .remove(&NftKey::OwnerTokenCount(owner.clone()));
+        } else {
+            env.storage()
+                .persistent()
+                .set(&NftKey::OwnerTokenCount(owner.clone()), &count);
+        }
         Ok(())
     }
 }
@@ -1701,6 +1713,111 @@ mod tests {
         env.cost_estimate().budget().reset_default();
 
         assert_eq!(balance, 1_000);
+    }
+
+    #[test]
+    fn test_balance_of_unknown_address_does_not_write_storage() {
+        let (env, _admin, client) = setup();
+        let stranger = test_utils::account_address(&env, 5);
+
+        assert_eq!(client.balance_of(&stranger), 0);
+
+        let (has_tokens, has_count) = env.as_contract(&client.address, || {
+            (
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokens(stranger.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokenCount(stranger.clone())),
+            )
+        });
+        assert!(!has_tokens);
+        assert!(!has_count);
+    }
+
+    #[test]
+    fn test_last_token_burned_removes_owner_storage() {
+        let (env, _admin, client) = setup();
+        let alice = test_utils::account_address(&env, 0);
+        client.mint(&alice, &1);
+        assert_eq!(client.balance_of(&alice), 1);
+
+        client.approve_burn(&1);
+        client.burn(&alice, &1);
+
+        assert_eq!(client.balance_of(&alice), 0);
+
+        let (has_tokens, has_count) = env.as_contract(&client.address, || {
+            (
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokens(alice.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokenCount(alice.clone())),
+            )
+        });
+        assert!(!has_tokens);
+        assert!(!has_count);
+    }
+
+    #[test]
+    fn test_last_token_transferred_removes_sender_storage() {
+        let (env, _admin, client) = setup();
+        let alice = test_utils::account_address(&env, 0);
+        let bob = env.register(AcceptingReceiver, ());
+        client.mint(&alice, &1);
+        assert_eq!(client.balance_of(&alice), 1);
+
+        client.transfer(&alice, &bob, &1, &Vec::new(&env));
+
+        assert_eq!(client.balance_of(&alice), 0);
+        assert_eq!(client.balance_of(&bob), 1);
+
+        let (has_tokens, has_count) = env.as_contract(&client.address, || {
+            (
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokens(alice.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&NftKey::OwnerTokenCount(alice.clone())),
+            )
+        });
+        assert!(!has_tokens);
+        assert!(!has_count);
+    }
+
+    #[test]
+    fn test_balance_of_backfills_legacy_owner_without_writing_count() {
+        let (env, _admin, client) = setup();
+        let legacy_owner = test_utils::account_address(&env, 6);
+        let tokens: Vec<u64> = vec![&env, 11_u64, 22_u64];
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .set(&NftKey::OwnerTokens(legacy_owner.clone()), &tokens);
+        });
+
+        assert_eq!(client.balance_of(&legacy_owner), 2);
+
+        let has_count = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .has(&NftKey::OwnerTokenCount(legacy_owner.clone()))
+        });
+        assert!(!has_count);
+
+        // The next write persists the backfilled count plus the new token.
+        client.mint(&legacy_owner, &33);
+        assert_eq!(client.balance_of(&legacy_owner), 3);
+        let stored_count = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get::<_, u64>(&NftKey::OwnerTokenCount(legacy_owner.clone()))
+        });
+        assert_eq!(stored_count, Some(3));
     }
 
     #[test]
