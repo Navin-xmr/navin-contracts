@@ -943,3 +943,97 @@ fn test_non_sender_company_cannot_deposit_escrow() {
         "Non-sender company deposit into another company's shipment must be rejected with Unauthorized"
     );
 }
+
+// ── Net escrow volume accounting with platform fees (issue #1361) ────────────
+
+fn sum_escrow_deposited_event_amounts(env: &Env) -> i128 {
+    use soroban_sdk::{testutils::Events as _, FromVal, Symbol, TryFromVal, Val};
+
+    let target_topic = Symbol::new(env, "escrow_deposited");
+    let mut total: i128 = 0;
+
+    for (_contract, topics, data) in env.events().all().iter() {
+        let is_deposit = topics.iter().any(|t| {
+            Symbol::try_from_val(env, &t)
+                .map(|s| s == target_topic)
+                .unwrap_or(false)
+        });
+        if is_deposit {
+            let fields: Vec<Val> = Vec::from_val(env, &data);
+            // Payload: (shipment_id, status, data_hash, timestamp, from, amount)
+            let amount_val = fields.get(5).expect("escrow_deposited amount field");
+            let amount = i128::from_val(env, &amount_val);
+            total += amount;
+        }
+    }
+
+    total
+}
+
+#[test]
+fn test_total_escrow_volume_counts_net_escrow_across_fee_rates() {
+    let ctx = setup_ok();
+    let deadline = test_utils::future_deadline(&ctx.env, 7200);
+    let treasury = Address::generate(&ctx.env);
+
+    // Deposit 1: 10% platform fee (1000 bps) on 1,000 -> fee 100, net 900.
+    ctx.client.set_platform_fee(&ctx.admin, &1000, &treasury);
+    let id1 = ctx.client.create_shipment(
+        &ctx.company,
+        &Address::generate(&ctx.env),
+        &ctx.carrier,
+        &dummy_hash(&ctx.env, 0x91),
+        &Vec::new(&ctx.env),
+        &deadline,
+    );
+    ctx.client.deposit_escrow(&ctx.company, &id1, &1_000);
+    let deposited_1 = sum_escrow_deposited_event_amounts(&ctx.env);
+    assert_eq!(deposited_1, 900);
+    assert_eq!(ctx.client.get_escrow_balance(&id1), 900);
+    assert_eq!(ctx.client.get_analytics().total_escrow_volume, 900);
+
+    // Deposit 2: 2.5% platform fee (250 bps) on 2,000 -> fee 50, net 1,950.
+    ctx.client.set_platform_fee(&ctx.admin, &250, &treasury);
+    let id2 = ctx.client.create_shipment(
+        &ctx.company,
+        &Address::generate(&ctx.env),
+        &ctx.carrier,
+        &dummy_hash(&ctx.env, 0x92),
+        &Vec::new(&ctx.env),
+        &deadline,
+    );
+    ctx.client.deposit_escrow(&ctx.company, &id2, &2_000);
+    let deposited_2 = sum_escrow_deposited_event_amounts(&ctx.env);
+    assert_eq!(deposited_2, 1_950);
+    assert_eq!(ctx.client.get_escrow_balance(&id2), 1_950);
+
+    let analytics = ctx.client.get_analytics();
+    let expected_net_total = 900 + 1_950;
+    assert_eq!(analytics.total_escrow_volume, expected_net_total);
+    assert_eq!(
+        analytics.total_escrow_volume,
+        deposited_1 + deposited_2,
+        "total_escrow_volume must equal the sum of escrow_deposited event amounts"
+    );
+}
+
+#[test]
+fn test_total_escrow_volume_unchanged_with_no_platform_fee() {
+    let ctx = setup_ok();
+    let deadline = test_utils::future_deadline(&ctx.env, 7200);
+
+    let id = ctx.client.create_shipment(
+        &ctx.company,
+        &Address::generate(&ctx.env),
+        &ctx.carrier,
+        &dummy_hash(&ctx.env, 0x93),
+        &Vec::new(&ctx.env),
+        &deadline,
+    );
+    ctx.client.deposit_escrow(&ctx.company, &id, &1_500);
+    let deposited = sum_escrow_deposited_event_amounts(&ctx.env);
+
+    assert_eq!(deposited, 1_500);
+    assert_eq!(ctx.client.get_escrow_balance(&id), 1_500);
+    assert_eq!(ctx.client.get_analytics().total_escrow_volume, 1_500);
+}

@@ -186,9 +186,11 @@ So:
 | Key | Tier |
 |-----|------|
 | `DeliveryProofKey::PartialLog(u64)` | Persistent |
+| `DeliveryProofKey::PartialPercent(u64)` | Persistent |
 
 Append-only log of every `confirm_partial_delivery` hash for a shipment,
-bounded by `MAX_PARTIAL_DELIVERY_PROOFS`.
+bounded by `MAX_PARTIAL_DELIVERY_PROOFS`, plus the cumulative percentage
+confirmed via partial-delivery slices (`PartialPercent`).
 
 ## `SettlementProofKey` (private, `contracts/shipment/src/lib.rs`)
 

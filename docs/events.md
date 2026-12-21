@@ -518,7 +518,9 @@ Emitted when a company locks funds into escrow for a shipment.
 | 3   | `data_hash`   | `BytesN<32>`     | Payload hash (see above)                 |
 | 4   | `timestamp`   | `u64`            | Ledger timestamp (Unix seconds)          |
 | 5   | `from`        | `Address`        | Company address that deposited the funds |
-| 6   | `amount`      | `i128`           | Amount deposited in stroops              |
+| 6   | `amount`      | `i128`           | Net amount deposited into escrow in stroops (excludes any platform fee) |
+
+**Fee accounting:** When a platform fee is configured, `amount` is the **net** escrow amount after deducting the fee (matching `shipment.escrow_amount` and `Analytics::total_escrow_volume`). The deducted fee is transferred to the treasury and reported separately in [`platform_fee_collected`](#platform_fee_collected).
 
 **Constraint:** Escrow can only be deposited when `shipment.status == Created` and no prior escrow is held.
 
@@ -1614,7 +1616,7 @@ interface EscrowDepositedEvent {
   dataHash: Hash32;
   timestamp: U64;
   from: StellarAddress;
-  amount: I128; // in stroops; divide by 1e7 for XLM
+  amount: I128; // net escrow amount in stroops (excludes platform fee); divide by 1e7 for XLM
 }
 
 interface EscrowReleasedEvent {

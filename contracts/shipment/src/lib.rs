@@ -374,10 +374,16 @@ fn open_dispute(
     }
 
     persist_shipment(env, &shipment)?;
-    storage::set_escrow_freeze_reason(env, shipment.id, &EscrowFreezeReason::Dispute);
+    storage::set_escrow_freeze_reason(env, shipment.id, &EscrowFreezeReason::DisputeRaised);
     extend_shipment_ttl(env, shipment.id);
 
-    events::emit_status_updated(env, shipment.id, &ShipmentStatus::Disputed, data_hash, caller);
+    events::emit_status_updated(
+        env,
+        shipment.id,
+        &ShipmentStatus::Disputed,
+        data_hash,
+        caller,
+    );
     events::emit_notification(
         env,
         &shipment.sender,
@@ -427,6 +433,8 @@ pub(crate) fn validate_symbol_not_whitespace_only(
     }
     Ok(())
 }
+
+#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 pub(crate) fn checked_add_i128(a: i128, b: i128) -> Result<i128, NavinError> {
     a.checked_add(b).ok_or(NavinError::ArithmeticError)
 }
@@ -2176,7 +2184,8 @@ impl NavinShipment {
         // Admins can always lift suspensions; operators can only lift suspensions
         // they themselves imposed.
         let is_admin = storage::get_admin(&env) == admin;
-        let suspension_admin_imposed = storage::is_carrier_suspended_by_admin(&env, &carrier, &storage::get_admin(&env));
+        let suspension_admin_imposed =
+            storage::is_carrier_suspended_by_admin(&env, &carrier, &storage::get_admin(&env));
         if !is_admin && suspension_admin_imposed {
             return Err(NavinError::Unauthorized);
         }
@@ -3358,8 +3367,7 @@ impl NavinShipment {
                     shipment.updated_at = env.ledger().timestamp();
                     shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
                     persist_shipment(&env, &shipment)?;
-                    storage::set_escrow(&env, shipment_id, net_amount);
-                    storage::add_total_escrow_volume(&env, amount)?;
+                    storage::add_total_escrow_volume(&env, net_amount)?;
                     extend_shipment_ttl(&env, shipment_id);
 
                     events::emit_escrow_deposited(
@@ -3632,12 +3640,24 @@ impl NavinShipment {
 
     /// Read the retained IoT data-hash log for a shipment, oldest visit first.
     ///
-    /// Every status update appends one entry, so a shipment that ping-pongs
-    /// `InTransit <-> AtCheckpoint` yields one entry per visit rather than one
-    /// entry per status. The log is bounded to
-    /// [`MAX_STATUS_HASHES_PER_SHIPMENT`] entries — the oldest are dropped once
-    /// it wraps, while each visit's hash remains permanently available in its
-    /// `status_updated` event.
+    /// Entries are appended by [`Self::update_status`],
+    /// [`Self::confirm_delivery`], and [`Self::confirm_partial_delivery`], so a
+    /// shipment that ping-pongs `InTransit <-> AtCheckpoint` or confirms
+    /// multiple partial-delivery slices yields one entry per visit rather than
+    /// one entry per status. Transitions that are not IoT/delivery updates —
+    /// initial creation (`Created`, stored on `Shipment::data_hash`),
+    /// cancellations/expiries (`cancel_shipment`, `force_cancel_shipment`,
+    /// `expire_shipment`), direct dispute calls (`raise_dispute`,
+    /// `resolve_dispute`), and multisig force-settlements — are intentionally
+    /// omitted from this log; their hashes remain available in their respective
+    /// events and shipment fields.
+    ///
+    /// The log is bounded to [`MAX_STATUS_HASHES_PER_SHIPMENT`] entries. Once
+    /// full, older `PartiallyDelivered` entries (whose proofs also live in the
+    /// dedicated partial-delivery proof log) are evicted first so many partial
+    /// slices do not push out earlier transit/checkpoint entries; otherwise the
+    /// oldest entry is dropped while each visit's hash remains permanently
+    /// available in its emitted event.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -4009,6 +4029,13 @@ impl NavinShipment {
 
         finalize_if_settled(&env, &mut shipment);
         persist_shipment(&env, &shipment)?;
+        storage::append_status_hash(
+            &env,
+            shipment_id,
+            &ShipmentStatus::Delivered,
+            &confirmation_hash,
+            &receiver,
+        );
 
         events::emit_delivery_confirmed(&env, shipment_id, &receiver, &confirmation_hash);
 
@@ -4081,7 +4108,9 @@ impl NavinShipment {
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
     /// * `NavinError::InvalidHash` - If confirmation_hash is all zeros.
-    /// * `NavinError::InvalidAmount` - If release_percent is 0 or > 100.
+    /// * `NavinError::InvalidAmount` - If release_percent is 0, > 100, would push
+    ///   cumulative released percentage (including prior milestones) above 100%,
+    ///   or yields a non-positive release amount.
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     /// * `NavinError::Unauthorized` - If called by an address other than the shipment receiver.
     /// * `NavinError::InvalidStatus` - If shipment is not in a valid state for partial delivery.
@@ -4122,20 +4151,42 @@ impl NavinShipment {
             return Err(NavinError::InvalidStatus);
         }
 
-        let release_amount =
-            checked_mul_div_i128(shipment.total_escrow, release_percent as i128, 100)?;
-        if release_amount <= 0 {
+        // Account for any escrow percentage already released through payment
+        // milestones before partial deliveries began.
+        let mut milestone_pct_paid: u32 = 0;
+        for (m_sym, m_pct) in shipment.payment_milestones.iter() {
+            if shipment.paid_milestones.iter().any(|p| p == m_sym) {
+                milestone_pct_paid = milestone_pct_paid
+                    .checked_add(m_pct)
+                    .ok_or(NavinError::ArithmeticError)?;
+            }
+        }
+
+        let prior_partial_pct = storage::get_partial_delivery_percent(&env, shipment_id);
+        let new_partial_pct = prior_partial_pct
+            .checked_add(release_percent)
+            .ok_or(NavinError::InvalidAmount)?;
+        let new_total_pct = milestone_pct_paid
+            .checked_add(new_partial_pct)
+            .ok_or(NavinError::InvalidAmount)?;
+        if new_total_pct > 100 {
             return Err(NavinError::InvalidAmount);
         }
 
-        let released_so_far = checked_sub_i128(shipment.total_escrow, shipment.escrow_amount)?;
-        let new_total_released = checked_add_i128(released_so_far, release_amount)?;
-        if new_total_released > shipment.total_escrow {
+        // When cumulative percentage reaches 100%, sweep all remaining escrow
+        // so integer-division rounding dust cannot trap the shipment in
+        // `PartiallyDelivered` (matching milestone settlement behavior).
+        let release_amount = if new_total_pct == 100 {
+            shipment.escrow_amount
+        } else {
+            checked_mul_div_i128(shipment.total_escrow, release_percent as i128, 100)?
+        };
+        if release_amount <= 0 || release_amount > shipment.escrow_amount {
             return Err(NavinError::InvalidAmount);
         }
 
         let old_status = shipment.status.clone();
-        shipment.status = if new_total_released == shipment.total_escrow {
+        shipment.status = if new_total_pct == 100 {
             ShipmentStatus::Delivered
         } else {
             ShipmentStatus::PartiallyDelivered
@@ -4146,6 +4197,7 @@ impl NavinShipment {
         storage::increment_status_count(&env, &shipment.status);
         storage::set_confirmation_hash(&env, shipment_id, &confirmation_hash);
         storage::append_partial_delivery_proof(&env, shipment_id, &confirmation_hash)?;
+        storage::set_partial_delivery_percent(&env, shipment_id, new_partial_pct);
         if shipment.status == ShipmentStatus::Delivered {
             storage::decrement_active_shipment_count(&env, &shipment.sender);
         }
@@ -4154,6 +4206,13 @@ impl NavinShipment {
         finalize_if_settled(&env, &mut shipment);
         persist_shipment(&env, &shipment)?;
         extend_shipment_ttl(&env, shipment_id);
+        storage::append_status_hash(
+            &env,
+            shipment_id,
+            &shipment.status,
+            &confirmation_hash,
+            &receiver,
+        );
 
         events::emit_status_updated(
             &env,
@@ -4856,6 +4915,9 @@ impl NavinShipment {
 
     /// Extend the TTL of a shipment's persistent storage entries.
     ///
+    /// Permissionless: any caller may renew a live or archived shipment so
+    /// operators can keep long-lived records from expiring.
+    ///
     /// # Arguments
     /// * `env` - Execution environment.
     /// * `shipment_id` - Shipment ID to renew TTL.
@@ -4865,6 +4927,7 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If no live or archived shipment exists for `shipment_id`.
     ///
     /// # Examples
     /// ```rust
@@ -4872,6 +4935,7 @@ impl NavinShipment {
     /// ```
     pub fn extend_shipment_ttl(env: Env, shipment_id: u64) -> Result<(), NavinError> {
         require_initialized(&env)?;
+        require_shipment_exists(&env, shipment_id)?;
         extend_shipment_ttl(&env, shipment_id);
         Ok(())
     }

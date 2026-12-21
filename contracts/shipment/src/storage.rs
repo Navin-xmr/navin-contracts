@@ -1079,6 +1079,23 @@ pub fn append_partial_delivery_proof(
     Ok(index)
 }
 
+/// Read the cumulative percentage confirmed via `confirm_partial_delivery` slices.
+///
+/// Returns `0` when no partial-delivery confirmations have been recorded.
+pub fn get_partial_delivery_percent(env: &Env, shipment_id: u64) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DeliveryProofKey::PartialPercent(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Store the cumulative percentage confirmed via `confirm_partial_delivery` slices.
+pub fn set_partial_delivery_percent(env: &Env, shipment_id: u64, percent: u32) {
+    env.storage()
+        .persistent()
+        .set(&DeliveryProofKey::PartialPercent(shipment_id), &percent);
+}
+
 /// Extend TTL for shipment data
 ///
 /// # Arguments
@@ -1210,6 +1227,10 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
     let partial_proofs_key = DeliveryProofKey::PartialLog(shipment_id);
     if persistent.has(&partial_proofs_key) {
         persistent.extend_ttl(&partial_proofs_key, threshold, extend_to);
+    }
+    let partial_percent_key = DeliveryProofKey::PartialPercent(shipment_id);
+    if persistent.has(&partial_percent_key) {
+        persistent.extend_ttl(&partial_percent_key, threshold, extend_to);
     }
 }
 
@@ -2402,12 +2423,29 @@ pub fn append_status_hash(
         .set(status.clone(), visit_index.saturating_add(1));
     log.next_seq = seq.saturating_add(1);
 
-    // Bound the log: drop the visit that just fell out of the window. This is
-    // what keeps a ping-ponging shipment's state footprint constant.
-    let evicted = log.next_seq.checked_sub(MAX_STATUS_HASHES_PER_SHIPMENT + 1);
-    if let Some(seq) = evicted {
-        if seq < log.next_seq {
-            log.entries.remove(seq);
+    // Bound the log to MAX_STATUS_HASHES_PER_SHIPMENT entries. When the log
+    // overflows, prefer evicting the oldest *prior* `PartiallyDelivered` entry
+    // (whose proof is also retained in `DeliveryProofKey::PartialLog`) so many
+    // small partial-delivery slices do not push out earlier transit/checkpoint
+    // entries. Fall back to the oldest entry overall when no prior
+    // `PartiallyDelivered` entry exists.
+    if log.entries.len() > MAX_STATUS_HASHES_PER_SHIPMENT {
+        let mut evict_seq: Option<u32> = None;
+        let mut oldest_seq: Option<u32> = None;
+        for (entry_seq, entry) in log.entries.iter() {
+            if entry_seq == seq {
+                continue;
+            }
+            if oldest_seq.is_none() {
+                oldest_seq = Some(entry_seq);
+            }
+            if entry.status == ShipmentStatus::PartiallyDelivered {
+                evict_seq = Some(entry_seq);
+                break;
+            }
+        }
+        if let Some(target) = evict_seq.or(oldest_seq) {
+            log.entries.remove(target);
         }
     }
 
@@ -2446,13 +2484,9 @@ pub fn find_status_hash(
 /// taken.
 pub fn status_hash_history(env: &Env, shipment_id: u64) -> Vec<StatusHashRecord> {
     let log = get_status_hash_log(env, shipment_id);
-    let oldest = log.next_seq.saturating_sub(MAX_STATUS_HASHES_PER_SHIPMENT);
-
     let mut out = Vec::new(env);
-    for seq in oldest..log.next_seq {
-        if let Some(record) = log.entries.get(seq) {
-            out.push_back(record);
-        }
+    for (_, record) in log.entries.iter() {
+        out.push_back(record);
     }
     out
 }
@@ -2563,10 +2597,13 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     // Drop the per-visit IoT status-hash log so archived shipments stop paying
     // rent for verification hashes they can no longer transition.
     purge_status_hash_log(env, shipment_id);
-    // The partial-delivery proof log is purged with `ConfirmationHash`.
+    // The partial-delivery proof log and cumulative percent are purged with `ConfirmationHash`.
     env.storage()
         .persistent()
         .remove(&DeliveryProofKey::PartialLog(shipment_id));
+    env.storage()
+        .persistent()
+        .remove(&DeliveryProofKey::PartialPercent(shipment_id));
 }
 
 #[cfg(test)]
