@@ -1197,3 +1197,15 @@ pub fn emit_shipment_archived(env: &Env, shipment_id: u64, timestamp: u64) {
         (shipment_id, timestamp),
     );
 }
+
+pub fn emit_shipment_dependency_removed(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+    company: &Address,
+) {
+    env.events().publish(
+        (Symbol::new(env, "dep_removed"),),
+        (dependent_id, prereq_id, company.clone()),
+    );
+}

@@ -2338,6 +2338,38 @@ pub fn set_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) {
         .set(&DataKey::ShipmentDependents(dependent_id), &prereqs);
 }
 
+/// Remove a single prerequisite from a dependent shipment's dependency list.
+/// Returns true if the prerequisite was present and removed.
+pub fn remove_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) -> bool {
+    let prereqs: Vec<u64> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::ShipmentDependents(dependent_id))
+        .unwrap_or(Vec::new(env));
+    let mut updated: Vec<u64> = Vec::new(env);
+    let mut removed = false;
+    for i in 0..prereqs.len() {
+        let id = prereqs.get(i).unwrap();
+        if !removed && id == prereq_id {
+            removed = true;
+            continue;
+        }
+        updated.push_back(id);
+    }
+    if removed {
+        if updated.is_empty() {
+            env.storage()
+                .persistent()
+                .remove(&DataKey::ShipmentDependents(dependent_id));
+        } else {
+            env.storage()
+                .persistent()
+                .set(&DataKey::ShipmentDependents(dependent_id), &updated);
+        }
+    }
+    removed
+}
+
 /// Remove the prerequisite list for a dependent shipment from persistent storage.
 ///
 /// Called by `archive_shipment`'s purge list to prevent unbounded growth of
@@ -2347,6 +2379,21 @@ pub fn remove_shipment_dependents(env: &Env, dependent_id: u64) {
     env.storage()
         .persistent()
         .remove(&DataKey::ShipmentDependents(dependent_id));
+}
+
+/// Mark a shipment as delivered in persistent storage so dependents can
+/// resolve it even after the archived temporary record expires.
+pub fn set_shipment_delivered_marker(env: &Env, shipment_id: u64) {
+    env.storage()
+        .persistent()
+        .set(&DependencyKey::DeliveredMarker(shipment_id), &true);
+}
+
+/// Check whether a delivered marker exists for a shipment.
+pub fn has_shipment_delivered_marker(env: &Env, shipment_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DependencyKey::DeliveredMarker(shipment_id))
 }
 /// Read a shipment's status-hash log, or an empty log if it has none.
 ///

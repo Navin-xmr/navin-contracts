@@ -141,6 +141,13 @@ pub enum DataKey {
     ShipmentMetadata(u64),
 }
 
+/// Storage keys for dependency resolution markers.
+#[contracttype(export = false)]
+pub enum DependencyKey {
+    /// Persistent marker proving a shipment reached Delivered, even after archive expiry.
+    DeliveredMarker(u64),
+}
+
 /// Additional audit storage keys kept separate from [`DataKey`] because its
 /// contract type has reached the maximum variant count.
 #[contracttype(export = false)]

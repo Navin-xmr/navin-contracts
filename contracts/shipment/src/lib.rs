@@ -51,6 +51,7 @@ pub mod proposals;
 mod storage;
 #[cfg(test)]
 mod test_archived_getters;
+mod test_dependency_resolution;
 #[cfg(test)]
 mod test_audit_trail;
 #[cfg(test)]
@@ -3125,6 +3126,9 @@ impl NavinShipment {
         if shipment.escrow_amount != 0 {
             return Err(NavinError::EscrowLocked);
         }
+        if shipment.status == ShipmentStatus::Delivered {
+            storage::set_shipment_delivered_marker(&env, shipment_id);
+        }
         storage::archive_shipment(&env, shipment_id, &shipment);
         // Purge status hashes for terminal states (including PartiallyRefunded) — cleanup list per issue #783
         storage::purge_status_hashes(&env, shipment_id);
@@ -3491,10 +3495,26 @@ impl NavinShipment {
             let prereqs = storage::get_shipment_dependents(&env, shipment_id);
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
-                let prereq_shipment =
-                    storage::get_shipment(&env, prereq_id).ok_or(NavinError::ShipmentNotFound)?;
-                if prereq_shipment.status != ShipmentStatus::Delivered {
-                    return Err(NavinError::DependenciesNotMet);
+                match storage::get_shipment(&env, prereq_id) {
+                    Some(prereq_shipment) => {
+                        if prereq_shipment.status == ShipmentStatus::Delivered {
+                            continue;
+                        }
+                        if prereq_shipment.status == ShipmentStatus::Cancelled
+                            || prereq_shipment.status == ShipmentStatus::PartiallyRefunded
+                        {
+                            return Err(NavinError::DependencyNotDelivered);
+                        }
+                        return Err(NavinError::DependenciesNotMet);
+                    }
+                    None => {
+                        // Archived delivered shipments may have their temporary record
+                        // expire; the delivered marker keeps them resolvable.
+                        if storage::has_shipment_delivered_marker(&env, prereq_id) {
+                            continue;
+                        }
+                        return Err(NavinError::ShipmentNotFound);
+                    }
                 }
             }
         }
@@ -6286,6 +6306,33 @@ impl NavinShipment {
         }
 
         storage::set_shipment_dependency(&env, dependent_id, prereq_id);
+        Ok(())
+    }
+
+    /// Remove a prerequisite dependency from a dependent shipment.
+    /// Only the owning company may remove it.
+    pub fn remove_shipment_dependency(
+        env: Env,
+        company: Address,
+        dependent_id: u64,
+        prereq_id: u64,
+    ) -> Result<(), NavinError> {
+        require_initialized(&env)?;
+        require_not_paused(&env)?;
+        company.require_auth();
+        require_role(&env, &company, Role::Company)?;
+
+        let dependent =
+            storage::get_shipment(&env, dependent_id).ok_or(NavinError::ShipmentNotFound)?;
+        if dependent.sender != company {
+            return Err(NavinError::Unauthorized);
+        }
+
+        if !storage::remove_shipment_dependency(&env, dependent_id, prereq_id) {
+            return Err(NavinError::ShipmentNotFound);
+        }
+
+        events::emit_shipment_dependency_removed(&env, dependent_id, prereq_id, &company);
         Ok(())
     }
 
