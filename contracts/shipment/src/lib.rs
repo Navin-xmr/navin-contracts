@@ -2013,13 +2013,13 @@ impl NavinShipment {
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the guardian address.
     pub fn remove_guardian(env: Env, admin: Address, guardian: Address) -> Result<(), NavinError> {
-        // Issue #749 — `revoke_role` strips whatever role the target holds, so
-        // without this check `remove_guardian(admin, some_company)` silently
-        // revokes that address's Company role. The caller named a specific
-        // role; if the target does not hold it, that is a mistake worth
-        // surfacing rather than a different role worth destroying.
-        Self::require_exact_role(&env, &guardian, &Role::Guardian)?;
-        Self::revoke_role(env, admin, guardian)
+        // Check that the guardian address holds the Guardian role before revoking.
+        // Without this check `remove_guardian(admin, some_company)` would silently
+        // revoke that address's Company role.
+        if !storage::has_role(&env, &guardian, &Role::Guardian) {
+            return Err(NavinError::RoleMismatch);
+        }
+        storage::revoke_role(&env, &guardian, &Role::Guardian)
     }
 
     /// Revoke an Operator role using the ergonomic counterpart to [`Self::add_operator`].
@@ -2028,23 +2028,13 @@ impl NavinShipment {
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the operator address.
     pub fn remove_operator(env: Env, admin: Address, operator: Address) -> Result<(), NavinError> {
-        // Issue #749 — see the note on `remove_guardian`.
-        Self::require_exact_role(&env, &operator, &Role::Operator)?;
-        Self::revoke_role(env, admin, operator)
-    }
-
-    /// Fail unless `target` currently holds exactly `expected` (Issue #749).
-    ///
-    /// Deliberately checked *before* `revoke_role` runs its own admin auth, so
-    /// a mismatch is reported as `RoleMismatch` rather than being masked by an
-    /// authorization error — the caller needs to know which of the two went
-    /// wrong.
-    fn require_exact_role(env: &Env, target: &Address, expected: &Role) -> Result<(), NavinError> {
-        let current = storage::get_role(env, target).unwrap_or(Role::Unassigned);
-        if current != *expected {
+        // Check that the operator address holds the Operator role before revoking.
+        // Without this check `remove_operator(admin, some_company)` would silently
+        // revoke that address's Company role.
+        if !storage::has_role(&env, &operator, &Role::Operator) {
             return Err(NavinError::RoleMismatch);
         }
-        Ok(())
+        storage::revoke_role(&env, &operator, &Role::Operator)
     }
 
     /// Suspend a carrier from carrier-only operations.
@@ -2061,7 +2051,9 @@ impl NavinShipment {
     /// * `NavinError::Unauthorized` - If called by non-admin/operator or target is not a carrier.
     pub fn suspend_carrier(env: Env, admin: Address, carrier: Address) -> Result<(), NavinError> {
         require_initialized(&env)?;
-        require_not_paused(&env)?;
+        // Works while paused — suspending a carrier only restricts carrier-gated
+        // actions, does not grant or restore any role/access, so blocking it
+        // protects nothing when the key is compromised.
         admin.require_auth();
 
         require_admin_or_operator(&env, &admin)?;
@@ -2070,7 +2062,7 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        storage::suspend_carrier(&env, &carrier);
+        storage::suspend_carrier(&env, &carrier, &admin);
         events::emit_carrier_suspended(&env, &admin, &carrier);
         audit::log_carrier_suspended(&env, &admin, &carrier)?;
         Ok(())
@@ -2103,6 +2095,15 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        // Reject operator from lifting an admin-imposed suspension.
+        // Admins can always lift suspensions; operators can only lift suspensions
+        // they themselves imposed.
+        let is_admin = storage::get_admin(&env) == admin;
+        let suspension_admin_imposed = storage::is_carrier_suspended_by_admin(&env, &carrier, &storage::get_admin(&env));
+        if !is_admin && suspension_admin_imposed {
+            return Err(NavinError::Unauthorized);
+        }
+
         storage::reactivate_carrier(&env, &carrier);
         events::emit_carrier_reactivated(&env, &admin, &carrier);
         audit::log_carrier_reactivated(&env, &admin, &carrier)?;
@@ -2126,14 +2127,15 @@ impl NavinShipment {
     /// * `company` - The company address to query.
     ///
     /// # Returns
-    /// * `Ok(true)` if the company has an active suspension.
+    /// * `Ok(true)` if the company has an active suspension (via
+    ///   `CompanySuspended` or `suspend_role` with `Role::Company`).
     /// * `Ok(false)` if the company is active (or has never been added).
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
     pub fn is_company_suspended(env: Env, company: Address) -> Result<bool, NavinError> {
         require_initialized(&env)?;
-        Ok(storage::is_company_suspended(&env, &company))
+        Ok(storage::is_company_suspended_v2(&env, &company))
     }
 
     /// Query the audit trail for every role/permission change recorded against
@@ -2443,7 +2445,9 @@ impl NavinShipment {
     /// ```
     pub fn revoke_role(env: Env, admin: Address, target: Address) -> Result<(), NavinError> {
         require_initialized(&env)?;
-        require_not_paused(&env)?;
+        // Works while paused — revoking roles only removes access, does not grant
+        // or restore anything, so blocking it protects nothing when the key is
+        // compromised.
         admin.require_auth();
 
         if storage::get_admin(&env) != admin {
@@ -2536,7 +2540,9 @@ impl NavinShipment {
         role: Role,
     ) -> Result<(), NavinError> {
         require_initialized(&env)?;
-        require_not_paused(&env)?;
+        // Works while paused — suspension only restricts actions, does not grant
+        // or restore any role/access, so blocking it protects nothing when the key
+        // is compromised.
         admin.require_auth();
 
         if storage::get_admin(&env) != admin {
@@ -2625,7 +2631,9 @@ impl NavinShipment {
     /// Suspend a company from creating or updating shipments.
     pub fn suspend_company(env: Env, admin: Address, company: Address) -> Result<(), NavinError> {
         require_initialized(&env)?;
-        require_not_paused(&env)?;
+        // Works while paused — suspending a company only restricts company-gated
+        // actions, does not grant or restore any role/access, so blocking it
+        // protects nothing when the key is compromised.
         admin.require_auth();
 
         require_admin_or_operator(&env, &admin)?;
@@ -7047,7 +7055,7 @@ impl NavinShipment {
         if !storage::is_carrier_whitelisted(&env, &company, &carrier) {
             return Ok(false);
         }
-        if storage::is_company_suspended(&env, &company) {
+        if storage::is_company_suspended_v2(&env, &company) {
             return Ok(false);
         }
         if storage::is_carrier_suspended(&env, &carrier) {

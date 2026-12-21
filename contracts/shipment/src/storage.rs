@@ -369,20 +369,60 @@ pub fn set_carrier_role(env: &Env, carrier: &Address) {
 
 /// Revoke a role from an address in persistent storage.
 ///
-/// Removes the `UserRole(address, role)` key.
+/// Removes the `UserRole(address, role)` key and clears any role-specific
+/// suspension flags (e.g. `CompanySuspended` for `Role::Company`).
 ///
 /// # Arguments
 /// * `env` - The execution environment.
 /// * `address` - The address whose role is being revoked.
 /// * `role` - The role to revoke.
 ///
+/// # Returns
+/// * `Err(NavinError::RoleMismatch)` if the address does not hold the specified role.
+///
 /// # Examples
 /// ```rust
 /// // storage::revoke_role(&env, &user_addr, &Role::Company);
 /// ```
-pub fn revoke_role(env: &Env, address: &Address, role: &Role) {
+pub fn revoke_role(env: &Env, address: &Address, role: &Role) -> Result<(), NavinError> {
+    // Check that the address holds this role before revoking
+    if !has_role(env, address, role) {
+        return Err(NavinError::RoleMismatch);
+    }
+    // Remove the role from storage
     let key = DataKey::UserRole(address.clone(), role.clone());
     env.storage().persistent().remove(&key);
+    // Clear role-specific suspension flags
+    clear_role_suspension_flags(env, address, role);
+    Ok(())
+}
+
+/// Clear suspension flags associated with a role.
+fn clear_role_suspension_flags(env: &Env, address: &Address, role: &Role) {
+    match role {
+        Role::Company => {
+            // Clear CompanySuspended flag
+            env.storage()
+                .persistent()
+                .remove(&DataKey::CompanySuspended(address.clone()));
+        }
+        Role::Carrier => {
+            // Clear RoleSuspended(carrier, Carrier) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Carrier);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        Role::Guardian => {
+            // Clear RoleSuspended(address, Guardian) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Guardian);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        Role::Operator => {
+            // Clear RoleSuspended(address, Operator) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Operator);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        _ => {}
+    }
 }
 
 /// Suspend a role temporarily. The role is retained but marked as suspended.
@@ -470,19 +510,37 @@ pub fn has_carrier_role(env: &Env, address: &Address) -> bool {
 /// Mark a carrier as suspended.
 ///
 /// Backed by the generic `RoleSuspended(carrier, Carrier)` flag so carriers
-/// have a single suspension mechanism shared with `suspend_role`.
-pub fn suspend_carrier(env: &Env, carrier: &Address) {
-    suspend_role(env, carrier, &Role::Carrier);
+/// have a single suspension mechanism shared with `suspend_role`. Also records
+/// whether the admin or an operator imposed the suspension.
+pub fn suspend_carrier(env: &Env, carrier: &Address, admin: &Address) {
+    // Mark as suspended using a separate key
+    let suspend_key = DataKey::RoleSuspended(carrier.clone(), Role::Carrier);
+    env.storage().persistent().set(&suspend_key, &true);
+    // Record who imposed the suspension
+    let source_key = DataKey::CarrierSuspendedBy(admin.clone(), carrier.clone());
+    env.storage().persistent().set(&source_key, &true);
+    extend_role_suspended_ttl(env, carrier, &Role::Carrier);
 }
 
 /// Remove a carrier suspension (clears `RoleSuspended(carrier, Carrier)`).
 pub fn reactivate_carrier(env: &Env, carrier: &Address) {
-    reactivate_role(env, carrier, &Role::Carrier);
+    // Clear the role suspension flag
+    let suspend_key = DataKey::RoleSuspended(carrier.clone(), Role::Carrier);
+    env.storage().persistent().remove(&suspend_key);
+    // Clear the suspension source record
+    // Note: we keep the source key for authorization checking in reactivate_carrier
 }
 
 /// Returns true when the carrier's `Carrier` role is suspended.
+/// Returns true while any suspension is active (admin or operator imposed).
 pub fn is_carrier_suspended(env: &Env, carrier: &Address) -> bool {
     is_role_suspended(env, carrier, &Role::Carrier)
+}
+
+/// Returns true if the carrier suspension was imposed by the admin.
+pub fn is_carrier_suspended_by_admin(env: &Env, carrier: &Address, admin: &Address) -> bool {
+    let source_key = DataKey::CarrierSuspendedBy(admin.clone(), carrier.clone());
+    env.storage().persistent().has(&source_key)
 }
 
 /// Mark a company as suspended in persistent storage.
@@ -498,6 +556,28 @@ pub fn reactivate_company(env: &Env, company: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::CompanySuspended(company.clone()));
+}
+
+/// Check whether a company is suspended either via the dedicated flag or
+/// via a generic role suspension (e.g. `suspend_role` with `Role::Company`).
+///
+/// Returns `true` if either `CompanySuspended` or `RoleSuspended(address, Company)`
+/// is set.
+pub fn is_company_suspended_v2(env: &Env, company: &Address) -> bool {
+    // Check the dedicated CompanySuspended flag first
+    if env
+        .storage()
+        .persistent()
+        .has(&DataKey::CompanySuspended(company.clone()))
+    {
+        extend_company_suspended_ttl(env, company);
+        return true;
+    }
+    // Check generic role suspension (suspend_role with Role::Company)
+    if is_role_suspended(env, company, &Role::Company) {
+        return true;
+    }
+    false
 }
 
 /// Returns true when the company has an active suspension flag.

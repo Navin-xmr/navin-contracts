@@ -40,6 +40,8 @@ pub enum DataKey {
     UserRole(Address, Role),
     /// Role suspension status — (address, role) -> bool.
     RoleSuspended(Address, Role),
+    /// Carrier suspension source — (admin, carrier) -> bool, true if admin imposed.
+    CarrierSuspendedBy(Address, Address),
     /// Escrow balance for a shipment.
     Escrow(u64),
     /// Hash of proof-of-delivery data for a shipment.
