@@ -93,6 +93,7 @@ pub fn propose_action_inner(
 
     storage::set_proposal(env, &proposal);
     storage::set_proposal_counter(env, proposal_id);
+    storage::add_open_proposal_id(env, proposal_id);
     if let Some(salt) = &salt {
         storage::set_proposal_salt_used(env, salt, proposal_id, expires_at);
     }
@@ -189,6 +190,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
     // Mark as executed
     proposal.executed = true;
     storage::set_proposal(env, &proposal);
+    storage::remove_open_proposal_id(env, proposal_id);
 
     // Execute the action (clone action before matching to avoid move issues)
     let action = proposal.action.clone();

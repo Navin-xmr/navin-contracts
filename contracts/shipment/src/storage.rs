@@ -1469,6 +1469,39 @@ fn proposal_ttl_ledgers(env: &Env, expires_at: u64) -> u32 {
         .min(env.storage().max_ttl())
 }
 
+/// Get the bounded list of proposal IDs that may still be pending.
+pub fn get_open_proposal_ids(env: &Env) -> Option<Vec<u64>> {
+    env.storage().instance().get(&DataKey::OpenProposalIds)
+}
+
+/// Persist the bounded list of proposal IDs that may still be pending.
+pub fn set_open_proposal_ids(env: &Env, ids: &Vec<u64>) {
+    env.storage().instance().set(&DataKey::OpenProposalIds, ids);
+}
+
+/// Track a newly created proposal as potentially pending.
+pub fn add_open_proposal_id(env: &Env, proposal_id: u64) {
+    let mut ids = get_open_proposal_ids(env).unwrap_or_else(|| Vec::new(env));
+    if !ids.contains(proposal_id) {
+        ids.push_back(proposal_id);
+    }
+    set_open_proposal_ids(env, &ids);
+}
+
+/// Remove a proposal ID from the pending-tracking list.
+pub fn remove_open_proposal_id(env: &Env, proposal_id: u64) {
+    let Some(ids) = get_open_proposal_ids(env) else {
+        return;
+    };
+    let mut filtered = Vec::new(env);
+    for id in ids.iter() {
+        if id != proposal_id {
+            filtered.push_back(id);
+        }
+    }
+    set_open_proposal_ids(env, &filtered);
+}
+
 /// Extend the TTL of a proposal and its action digest so both outlive the
 /// proposal's own `expires_at`; otherwise the digest could be evicted while
 /// the proposal is still executable.

@@ -6131,15 +6131,44 @@ impl NavinShipment {
         // approved, with their approvals still attached.
         let already_initialized = storage::get_multisig_threshold(&env).is_some();
         if already_initialized {
-            // Proposal ids are 1-based: `propose_action` stores at `counter + 1`
-            // and then advances the counter to that id.
-            let counter = storage::get_proposal_counter(&env);
-            for id in 1..=counter {
-                if let Some(proposal) = storage::get_proposal(&env, id) {
-                    if !proposal.executed && proposal.expires_at > env.ledger().timestamp() {
-                        return Err(NavinError::MultiSigProposalPending);
+            let now = env.ledger().timestamp();
+            let mut open_ids = match storage::get_open_proposal_ids(&env) {
+                Some(ids) => ids,
+                None => {
+                    // Migration for contracts upgraded with proposals already in flight:
+                    // seed the bounded tracking list once from existing proposals.
+                    let mut seeded = soroban_sdk::Vec::new(&env);
+                    let counter = storage::get_proposal_counter(&env);
+                    let mut id: u64 = 1;
+                    while id <= counter {
+                        if let Some(proposal) = storage::get_proposal(&env, id) {
+                            if !proposal.executed && now <= proposal.expires_at {
+                                seeded.push_back(id);
+                            }
+                        }
+                        id = id.saturating_add(1);
                     }
+                    seeded
                 }
+            };
+
+            let mut remaining = soroban_sdk::Vec::new(&env);
+            let mut has_pending = false;
+            for id in open_ids.iter() {
+                if let Some(proposal) = storage::get_proposal(&env, id) {
+                    // Match approve_action boundary: executable when now == expires_at.
+                    if !proposal.executed && now <= proposal.expires_at {
+                        has_pending = true;
+                        remaining.push_back(id);
+                    }
+                    // executed/expired proposals are pruned
+                }
+                // missing proposals are pruned
+            }
+            storage::set_open_proposal_ids(&env, &remaining);
+
+            if has_pending {
+                return Err(NavinError::MultiSigProposalPending);
             }
         }
 
