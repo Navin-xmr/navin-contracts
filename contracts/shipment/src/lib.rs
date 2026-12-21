@@ -1198,7 +1198,7 @@ impl NavinShipment {
         validation::validate_metadata_symbols(&env, &key, &value)?;
 
         let admin = storage::get_admin(&env);
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         require_not_finalized(&shipment)?;
         // Only sender or admin can set
@@ -2395,7 +2395,7 @@ impl NavinShipment {
 
         validation::validate_hash(&evidence_hash)?;
 
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         if caller != shipment.sender && caller != shipment.receiver && caller != shipment.carrier {
@@ -5556,7 +5556,7 @@ impl NavinShipment {
         // Validate hash before storage
         validation::validate_hash(&reason_hash)?;
 
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
@@ -5794,7 +5794,7 @@ impl NavinShipment {
         require_role(&env, &current_carrier, Role::Carrier)?;
         require_role(&env, &new_carrier, Role::Carrier)?;
 
-        let shipment =
+        let mut shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
