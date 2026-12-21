@@ -125,6 +125,84 @@ fn test_remove_guardian_still_removes_a_guardian() {
     );
 }
 
+/// Even with a mocked signature for the supplied address, a non-admin cannot
+/// remove either role.
+#[test]
+fn test_remove_roles_rejects_non_admin_with_auth() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let guardian = Address::generate(&env);
+    let operator = Address::generate(&env);
+    let intruder = Address::generate(&env);
+    client.add_guardian(&admin, &guardian);
+    client.add_operator(&admin, &operator);
+
+    assert_eq!(
+        client.try_remove_guardian(&intruder, &guardian),
+        Err(Ok(crate::NavinError::Unauthorized))
+    );
+    assert_eq!(
+        client.try_remove_operator(&intruder, &operator),
+        Err(Ok(crate::NavinError::Unauthorized))
+    );
+    assert_eq!(client.get_role(&guardian), crate::types::Role::Guardian);
+    assert_eq!(client.get_role(&operator), crate::types::Role::Operator);
+}
+
+/// Removal fails without a signature for the passed admin and leaves roles in place.
+#[test]
+fn test_remove_roles_rejects_missing_admin_auth() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let guardian = Address::generate(&env);
+    let operator = Address::generate(&env);
+    client.add_guardian(&admin, &guardian);
+    client.add_operator(&admin, &operator);
+
+    env.mock_auths(&[]);
+
+    assert!(client.try_remove_guardian(&admin, &guardian).is_err());
+    assert!(client.try_remove_operator(&admin, &operator).is_err());
+    assert_eq!(client.get_role(&guardian), crate::types::Role::Guardian);
+    assert_eq!(client.get_role(&operator), crate::types::Role::Operator);
+}
+
+/// Both ergonomic endpoints use the audited, event-emitting revoke path.
+#[test]
+fn test_remove_roles_emits_events_and_writes_audit_entries() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let guardian = Address::generate(&env);
+    let operator = Address::generate(&env);
+    client.add_guardian(&admin, &guardian);
+    client.add_operator(&admin, &operator);
+
+    client.remove_guardian(&admin, &guardian);
+    client.remove_operator(&admin, &operator);
+
+    for target in [guardian, operator] {
+        let entries = client.query_audit_history_for_target(&target);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries.get(1).unwrap().event_type,
+            crate::audit::AuditEventType::RoleRevoked
+        );
+        assert_eq!(entries.get(1).unwrap().actor, admin);
+    }
+
+    let role_revoked_topic = Symbol::new(&env, crate::event_topics::ROLE_REVOKED);
+    let mut role_revoked_events = 0;
+    for event in env.events().all().iter() {
+        if event.0 == client.address {
+            if let Some(first_val) = event.1.get(0) {
+                if let Ok(topic) = Symbol::try_from_val(&env, &first_val) {
+                    if topic == role_revoked_topic {
+                        role_revoked_events += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(role_revoked_events, 2);
+}
+
 /// Long topics the contract emits must produce a key (issue #1220).
 ///
 /// A Soroban `Symbol` allows up to 32 characters (40 bytes of XDR). The decode

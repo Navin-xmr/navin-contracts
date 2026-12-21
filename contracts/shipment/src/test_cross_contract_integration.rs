@@ -152,10 +152,14 @@ fn advance_to_delivered(ctx: &Ctx, id: u64) {
     );
     test_utils::advance_past_rate_limit(&ctx.env);
     let receiver = ctx.client.get_shipment(&id).receiver;
-    
+
     // Try to confirm delivery normally. If it fails (e.g., with failing token),
     // manually inject the Delivered status for tests that need it.
-    if ctx.client.try_confirm_delivery(&receiver, &id, &dummy_hash(&ctx.env, 91)).is_err() {
+    if ctx
+        .client
+        .try_confirm_delivery(&receiver, &id, &dummy_hash(&ctx.env, 91))
+        .is_err()
+    {
         // For failing token contexts, manually advance status to Delivered
         ctx.env.as_contract(&ctx.client.address, || {
             let mut s = crate::storage::get_shipment(&ctx.env, id).unwrap();
