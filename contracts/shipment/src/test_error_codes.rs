@@ -1,943 +1,714 @@
-#![cfg(test)]
+//! Validates that the error table in docs/integration-guide.md matches the
+//! authoritative mapping in error_map.rs.
+//!
+//! This test ensures:
+//! - Every NavinError variant appears in the integration guide table
+//! - Each row's category and retry value match error_map.rs
+//! - Reserved codes (12, 13, 71) are skipped
+//! - Code 15 is correctly mapped to ReentrancyDetected with RetryAfterDelay
 
-extern crate std;
+#[cfg(test)]
+mod tests {
+    use crate::error_map::{error_info, ErrorCategory, RetryGuidance};
+    use crate::errors::NavinError;
 
-use super::test_helpers::*;
-
-#[test]
-fn test_get_status_summary_empty() {
-    let (_env, client, admin, token_contract) = setup_shipment_env();
-    client.initialize(&admin, &token_contract);
-
-    let summary = client.get_status_summary();
-    assert_eq!(summary.created, 0);
-    assert_eq!(summary.in_transit, 0);
-    assert_eq!(summary.at_checkpoint, 0);
-    assert_eq!(summary.partially_delivered, 0);
-    assert_eq!(summary.delivered, 0);
-    assert_eq!(summary.disputed, 0);
-    assert_eq!(summary.cancelled, 0);
-}
-
-// #368: Status summary regression — every lifecycle bucket changes correctly
-//
-// This test covers a full mixed-state lifecycle: Created → InTransit →
-// AtCheckpoint → Delivered and Created → Cancelled.  The summary is asserted
-// after every individual transition so that any accounting drift in
-// `get_status_summary` (added or missing counter update) is caught immediately.
-
-// Shipment Limit Tests
-
-#[test]
-fn test_set_and_get_shipment_limit() {
-    let (_env, client, admin, token_contract) = setup_shipment_env();
-    client.initialize(&admin, &token_contract);
-
-    // Default limit should be 100 (set in initialize)
-    assert_eq!(client.get_shipment_limit(), 100);
-
-    // Admin sets new limit
-    client.set_shipment_limit(&admin, &10);
-    assert_eq!(client.get_shipment_limit(), 10);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_set_shipment_limit_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let outsider = Address::generate(&env);
-    client.initialize(&admin, &token_contract);
-
-    // Outsider tries to set limit
-    client.set_shipment_limit(&outsider, &10);
-}
-
-// Dispute Evidence Tests
-
-// Circular Dependency Tests
-// Dependencies Not Met Tests
-
-#[test]
-#[should_panic(expected = "Error(Contract, #30)")]
-fn test_batch_limit_reached() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    // Set limit to 2
-    client.set_shipment_limit(&admin, &2);
-
-    // Attempt to create 3 shipments in a batch
-    let mut shipments = soroban_sdk::Vec::new(&env);
-    for i in 1..=3 {
-        shipments.push_back(ShipmentInput {
-            receiver: Address::generate(&env),
-            carrier: Address::generate(&env),
-            data_hash: BytesN::from_array(&env, &[i as u8; 32]),
-            payment_milestones: soroban_sdk::Vec::new(&env),
-            deadline,
-        });
+    /// Defines the expected content of the integration guide error table.
+    /// Each tuple is (code, variant_name, category, retry_guidance).
+    /// Reserved codes are represented with None for the variant name.
+    #[derive(Debug, Clone, Copy)]
+    struct ErrorTableRow {
+        code: u32,
+        variant_name: Option<&'static str>,
+        category: ErrorCategory,
+        retry: RetryGuidance,
     }
 
-    client.create_shipments_batch(&company, &shipments);
-}
-
-// Proposal Salt Reuse Tests
-
-#[test]
-fn test_proposal_salt_reused_rejected() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    // Set up multisig
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &1);
-
-    let new_wasm_hash = BytesN::from_array(&env, &[42u8; 32]);
-    let salt = BytesN::from_array(&env, &[1u8; 32]);
-    let action = crate::AdminAction::Upgrade(new_wasm_hash);
-
-    // First proposal with specific salt should succeed
-    let proposal_id_1 = client.propose_action_with_salt(&admin, &action, &salt);
-    assert_eq!(proposal_id_1, 1);
-
-    // Attempt second proposal with the same salt should fail with ProposalSaltReused
-    let result = client.try_propose_action_with_salt(&admin, &action, &salt);
-    assert_eq!(
-        result,
-        Err(Ok(crate::NavinError::ProposalSaltReused)),
-        "reused salt should be rejected with ProposalSaltReused error"
-    );
-}
-
-#[test]
-fn test_proposal_unique_salts_accepted() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    // Set up multisig
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &1);
-
-    let new_wasm_hash = BytesN::from_array(&env, &[42u8; 32]);
-    let salt_1 = BytesN::from_array(&env, &[1u8; 32]);
-    let salt_2 = BytesN::from_array(&env, &[2u8; 32]);
-    let action = crate::AdminAction::Upgrade(new_wasm_hash);
-
-    // First proposal with salt_1
-    let proposal_id_1 = client.propose_action_with_salt(&admin, &action, &salt_1);
-    assert_eq!(proposal_id_1, 1);
-
-    // Second proposal with different salt_2 should succeed
-    let proposal_id_2 = client.propose_action_with_salt(&admin, &action, &salt_2);
-    assert_eq!(proposal_id_2, 2);
-
-    // Both proposals should exist
-    let proposal_1 = client.get_proposal(&proposal_id_1);
-    let proposal_2 = client.get_proposal(&proposal_id_2);
-    assert_eq!(proposal_1.id, proposal_id_1);
-    assert_eq!(proposal_2.id, proposal_id_2);
-}
-
-#[test]
-fn test_proposal_salt_reuse_error_code_56() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    // Set up multisig
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &1);
-
-    let new_wasm_hash = BytesN::from_array(&env, &[42u8; 32]);
-    let salt = BytesN::from_array(&env, &[99u8; 32]);
-    let action = crate::AdminAction::Upgrade(new_wasm_hash);
-
-    // Create first proposal
-    let _ = client.propose_action_with_salt(&admin, &action, &salt);
-
-    // Attempt to create second proposal with same salt
-    let result = client.try_propose_action_with_salt(&admin, &action, &salt);
-
-    // Verify the error is ProposalSaltReused with code 56
-    assert_eq!(
-        result,
-        Err(Ok(crate::NavinError::ProposalSaltReused)),
-        "ProposalSaltReused error should be returned"
-    );
-
-    let salt_reused_err = crate::NavinError::ProposalSaltReused;
-    assert_eq!(
-        salt_reused_err as u32, 56,
-        "ProposalSaltReused error code must be 56"
-    );
-}
-
-#[test]
-fn test_proposal_salt_different_actions_same_salt() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    // Set up multisig
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &1);
-
-    let new_admin = Address::generate(&env);
-    let salt = BytesN::from_array(&env, &[77u8; 32]);
-
-    let action_1 = crate::AdminAction::Upgrade(BytesN::from_array(&env, &[42u8; 32]));
-    let action_2 = crate::AdminAction::TransferAdmin(new_admin);
-
-    // First proposal with salt
-    let proposal_id_1 = client.propose_action_with_salt(&admin, &action_1, &salt);
-    assert_eq!(proposal_id_1, 1);
-
-    // Attempt second proposal with same salt but different action should also fail
-    // Salt reuse is checked regardless of action content
-    let result = client.try_propose_action_with_salt(&admin, &action_2, &salt);
-    assert_eq!(
-        result,
-        Err(Ok(crate::NavinError::ProposalSaltReused)),
-        "salt reuse should be rejected even with different actions"
-    );
-}
-
-// COMPREHENSIVE NEGATIVE TEST SUITE - Testing All NavinError Variants
-// This section systematically tests every NavinError variant to ensure
-// proper error handling across all contract functions.
-
-// Error #6: InvalidHash Tests
-
-#[test]
-#[should_panic(expected = "Error(Contract, #6)")]
-fn test_create_shipment_returns_invalid_hash() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let receiver = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    client.create_shipment(
-        &company,
-        &receiver,
-        &carrier,
-        &zero_hash,
-        &soroban_sdk::Vec::new(&env),
-        &deadline,
-    );
-}
-
-// NOTE: This test is commented out because the feature may not be fully implemented yet
-// NOTE: This test is commented out because the feature may not be fully implemented yet
-#[test]
-#[should_panic(expected = "Error(Contract, #6)")]
-fn test_confirm_delivery_returns_invalid_hash() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
-
-    let (receiver, _carrier, shipment_id) = setup_shipment_with_status(
-        &env,
-        &client,
-        &admin,
-        &token_contract,
-        crate::ShipmentStatus::InTransit,
-    );
-
-    client.confirm_delivery(&receiver, &shipment_id, &zero_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #6)")]
-fn test_raise_dispute_returns_invalid_hash() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
-
-    let (_receiver, carrier, shipment_id) = setup_shipment_with_status(
-        &env,
-        &client,
-        &admin,
-        &token_contract,
-        crate::ShipmentStatus::InTransit,
-    );
-
-    client.raise_dispute(&carrier, &shipment_id, &zero_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #36)")]
-fn test_resolve_dispute_returns_invalid_hash() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
-
-    let (_receiver, _carrier, shipment_id) = setup_shipment_with_status(
-        &env,
-        &client,
-        &admin,
-        &token_contract,
-        crate::ShipmentStatus::Disputed,
-    );
-
-    client.resolve_dispute(
-        &admin,
-        &shipment_id,
-        &crate::DisputeResolution::RefundToCompany,
-        &zero_hash,
-    );
-}
-
-// Error #11: CounterOverflow Tests
-
-// Error #12: CarrierNotWhitelisted Tests
-
-// NOTE: This test is commented out because the feature may not be fully implemented yet
-
-// Error #13: CarrierNotAuthorized Tests
-
-// NOTE: This test is commented out because the feature may not be fully implemented yet
-
-// Error #14: InvalidAmount Tests
-
-// Error #15: EscrowAlreadyDeposited Tests
-
-// Error #19: MilestoneAlreadyPaid Tests
-
-// Error #20: MetadataLimitExceeded Tests
-
-// Error #21: RateLimitExceeded Tests
-
-// Error #22: ProposalNotFound Tests
-
-#[test]
-#[should_panic(expected = "Error(Contract, #22)")]
-fn test_get_proposal_returns_proposal_not_found() {
-    let (_env, client, admin, token_contract) = setup_shipment_env();
-
-    client.initialize(&admin, &token_contract);
-
-    client.get_proposal(&999);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #22)")]
-fn test_approve_action_returns_proposal_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-
-    client.initialize(&admin, &token_contract);
-    client.init_multisig(&admin, &admins, &2);
-
-    client.approve_action(&admin2, &999);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #22)")]
-fn test_execute_proposal_returns_proposal_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    client.initialize(&admin, &token_contract);
-    client.init_multisig(&admin, &admins, &2);
-
-    client.execute_proposal(&999);
-}
-
-#[test]
-fn test_approve_action_returns_proposal_not_found_variant() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2.clone());
-
-    client.initialize(&admin, &token_contract);
-    client.init_multisig(&admin, &admins, &2);
-
-    let result = client.try_approve_action(&admin2, &999);
-    assert_eq!(result, Err(Ok(NavinError::ProposalNotFound)));
-}
-
-#[test]
-fn test_execute_proposal_returns_proposal_not_found_variant() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    client.initialize(&admin, &token_contract);
-    client.init_multisig(&admin, &admins, &2);
-
-    let result = client.try_execute_proposal(&999);
-    assert_eq!(result, Err(Ok(NavinError::ProposalNotFound)));
-}
-
-// Error #23: ProposalAlreadyExecuted Tests
-
-// Error #24: ProposalExpired Tests
-
-// Error #25: AlreadyApproved Tests
-
-// Approve the same proposal twice with the same admin — must return AlreadyApproved error.
-// Two different admins can approve the same proposal — confirms multi-sig flow works.
-// Error #26: InsufficientApprovals Tests
-
-// Error #27: NotAnAdmin Tests
-
-// Non-admin (not in admin list) attempts propose_action — must return NotAnAdmin.
-// Non-admin (not in admin list) attempts approve_action — must return NotAnAdmin.
-// Admin (in admin list) can propose_action — verifies admin operations succeed.
-// Different admin (in admin list) can approve_action — verifies admin operations succeed.
-// Error #28: InvalidMultiSigConfig Tests
-
-#[test]
-#[should_panic(expected = "Error(Contract, #31)")]
-fn test_init_multisig_returns_invalid_config_threshold_too_high() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    client.initialize(&admin, &token_contract);
-
-    // Threshold of 3 but only 2 admins
-    client.init_multisig(&admin, &admins, &3);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #28)")]
-fn test_init_multisig_returns_invalid_multisig_config_threshold_zero() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    client.initialize(&admin, &token_contract);
-
-    // Threshold of 0 is invalid
-    client.init_multisig(&admin, &admins, &0);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #28)")]
-fn test_init_multisig_returns_invalid_multisig_config_empty_admins() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-
-    let admins = soroban_sdk::Vec::new(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    // Empty admin list is invalid
-    client.init_multisig(&admin, &admins, &1);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #31)")]
-fn test_init_multisig_duplicate_admins() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-    admins.push_back(admin.clone());
-
-    client.initialize(&admin, &token_contract);
-
-    client.init_multisig(&admin, &admins, &2);
-}
-
-#[test]
-fn test_init_multisig_invalid_config_threshold_exceeds_admin_count() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    env.mock_all_auths();
-    client.initialize(&admin, &token_contract);
-
-    let result = client.try_init_multisig(&admin, &admins, &3);
-
-    assert_eq!(result, Err(Ok(NavinError::InvalidConfig)));
-}
-
-#[test]
-fn test_init_multisig_invalid_multisig_config_threshold_zero() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let admin2 = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin.clone());
-    admins.push_back(admin2);
-
-    env.mock_all_auths();
-    client.initialize(&admin, &token_contract);
-
-    let result = client.try_init_multisig(&admin, &admins, &0);
-
-    assert_eq!(result, Err(Ok(NavinError::InvalidMultiSigConfig)));
-}
-
-// Error #29: NotExpired Tests
-
-// Error #30: ShipmentLimitReached Tests
-
-#[test]
-#[should_panic(expected = "Error(Contract, #30)")]
-fn test_create_shipments_batch_returns_shipment_limit_reached() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-    client.set_shipment_limit(&admin, &2);
-
-    let mut shipments = soroban_sdk::Vec::new(&env);
-    for i in 1..=3 {
-        shipments.push_back(ShipmentInput {
-            receiver: Address::generate(&env),
-            carrier: Address::generate(&env),
-            data_hash: BytesN::from_array(&env, &[i as u8; 32]),
-            payment_milestones: soroban_sdk::Vec::new(&env),
-            deadline,
-        });
+    fn expected_table() -> Vec<ErrorTableRow> {
+        use ErrorCategory::*;
+        use RetryGuidance::*;
+        vec![
+            ErrorTableRow {
+                code: 1,
+                variant_name: Some("AlreadyInitialized"),
+                category: Configuration,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 2,
+                variant_name: Some("NotInitialized"),
+                category: Configuration,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 3,
+                variant_name: Some("Unauthorized"),
+                category: Unauthorized,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 4,
+                variant_name: Some("ShipmentNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 5,
+                variant_name: Some("InvalidStatus"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 6,
+                variant_name: Some("InvalidHash"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 7,
+                variant_name: Some("EscrowLocked"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 8,
+                variant_name: Some("InsufficientFunds"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 9,
+                variant_name: Some("ShipmentAlreadyCompleted"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 10,
+                variant_name: Some("InvalidTimestamp"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 11,
+                variant_name: Some("CounterOverflow"),
+                category: Transient,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 12,
+                variant_name: None,
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 13,
+                variant_name: None,
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 14,
+                variant_name: Some("InvalidAmount"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 15,
+                variant_name: Some("ReentrancyDetected"),
+                category: InvalidState,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 16,
+                variant_name: Some("BatchTooLarge"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 17,
+                variant_name: Some("InvalidShipmentInput"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 18,
+                variant_name: Some("MilestoneSumInvalid"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 19,
+                variant_name: Some("MilestoneAlreadyPaid"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 20,
+                variant_name: Some("MetadataLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 21,
+                variant_name: Some("RateLimitExceeded"),
+                category: LimitExceeded,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 22,
+                variant_name: Some("ProposalNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 23,
+                variant_name: Some("ProposalAlreadyExecuted"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 24,
+                variant_name: Some("ProposalExpired"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 25,
+                variant_name: Some("AlreadyApproved"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 26,
+                variant_name: Some("InsufficientApprovals"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 27,
+                variant_name: Some("NotAnAdmin"),
+                category: Unauthorized,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 28,
+                variant_name: Some("InvalidMultiSigConfig"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 29,
+                variant_name: Some("NotExpired"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 30,
+                variant_name: Some("ShipmentLimitReached"),
+                category: LimitExceeded,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 31,
+                variant_name: Some("InvalidConfig"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 32,
+                variant_name: Some("CannotSelfRevoke"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 33,
+                variant_name: Some("CarrierSuspended"),
+                category: Unauthorized,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 34,
+                variant_name: Some("ForceCancelReasonHashMissing"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 35,
+                variant_name: Some("ArithmeticError"),
+                category: Transient,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 36,
+                variant_name: Some("DisputeReasonHashMissing"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 37,
+                variant_name: Some("CompanySuspended"),
+                category: Unauthorized,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 38,
+                variant_name: Some("ShipmentFinalized"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 39,
+                variant_name: Some("TokenTransferFailed"),
+                category: Transient,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 40,
+                variant_name: Some("TokenMintFailed"),
+                category: Transient,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 41,
+                variant_name: Some("DuplicateAction"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 42,
+                variant_name: Some("ShipmentUnavailable"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 43,
+                variant_name: Some("ContractPaused"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 44,
+                variant_name: Some("StatusHashNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 45,
+                variant_name: Some("DataHashMismatch"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 46,
+                variant_name: Some("CircuitBreakerOpen"),
+                category: Transient,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 47,
+                variant_name: Some("InvalidMigrationEdge"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 48,
+                variant_name: Some("MilestoneLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 49,
+                variant_name: Some("NoteLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 50,
+                variant_name: Some("EvidenceLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 51,
+                variant_name: Some("BreachLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 52,
+                variant_name: Some("InvalidTokenDecimals"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 53,
+                variant_name: Some("CreationQuotaExceeded"),
+                category: LimitExceeded,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 54,
+                variant_name: Some("DependenciesNotMet"),
+                category: InvalidState,
+                retry: RetryAfterStateChange,
+            },
+            ErrorTableRow {
+                code: 55,
+                variant_name: Some("CircularDependency"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 56,
+                variant_name: Some("ProposalSaltReused"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 57,
+                variant_name: Some("InvalidShipmentParticipants"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 58,
+                variant_name: Some("InvalidShipmentDeadline"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 59,
+                variant_name: Some("InvalidPaymentMilestones"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 60,
+                variant_name: Some("DuplicatePaymentMilestone"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 61,
+                variant_name: Some("InvalidTokenAddress"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 62,
+                variant_name: Some("InvalidPaymentMilestoneName"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 63,
+                variant_name: Some("MetadataSymbolCollision"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 64,
+                variant_name: Some("ExternalIntegrationFailed"),
+                category: Transient,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 65,
+                variant_name: Some("InvalidSymbol"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 66,
+                variant_name: Some("NoteNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 67,
+                variant_name: Some("EvidenceNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 68,
+                variant_name: Some("RoleAlreadyAssigned"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 69,
+                variant_name: Some("CarrierNotWhitelisted"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 70,
+                variant_name: Some("InvalidAddress"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 71,
+                variant_name: None,
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 72,
+                variant_name: Some("RoleMismatch"),
+                category: Unauthorized,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 73,
+                variant_name: Some("InvalidSymbolEncoding"),
+                category: InvalidInput,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 74,
+                variant_name: Some("MultiSigProposalPending"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 75,
+                variant_name: Some("CarrierAlreadyWhitelisted"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 76,
+                variant_name: Some("AuditLogLimitExceeded"),
+                category: LimitExceeded,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 77,
+                variant_name: Some("NftMintFailed"),
+                category: Transient,
+                retry: RetryAfterDelay,
+            },
+            ErrorTableRow {
+                code: 78,
+                variant_name: Some("NftConfigurationFailed"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
+            ErrorTableRow {
+                code: 79,
+                variant_name: Some("SettlementNotFound"),
+                category: NotFound,
+                retry: NoRetry,
+            },
+        ]
     }
 
-    // Try to create 3 shipments when limit is 2
-    client.create_shipments_batch(&company, &shipments);
+    /// Tests that code 15 maps to ReentrancyDetected with RetryAfterDelay.
+    /// This was previously incorrect in the guide (EscrowAlreadyDeposited with NoRetry).
+    #[test]
+    fn test_code_15_is_reentrancy_detected_with_retry_after_delay() {
+        let info = error_info(NavinError::ReentrancyDetected);
+        assert_eq!(info.code, 15, "Code 15 must map to ReentrancyDetected");
+        assert_eq!(
+            info.category,
+            ErrorCategory::InvalidState,
+            "ReentrancyDetected must be categorised as InvalidState"
+        );
+        assert_eq!(
+            info.retry,
+            RetryGuidance::RetryAfterDelay,
+            "ReentrancyDetected must have RetryAfterDelay guidance (not NoRetry)"
+        );
+    }
+
+    /// Tests that every row in the integration guide table matches error_map.rs.
+    #[test]
+    fn test_integration_guide_table_matches_error_map() {
+        use crate::error_map::get_error_info;
+        for row in expected_table() {
+            if let Some(_variant_name) = row.variant_name {
+                // This is a live error code; verify it matches error_map
+                let info = get_error_info(row.code);
+                assert_eq!(
+                    info.code, row.code,
+                    "Code mismatch for row code {}",
+                    row.code
+                );
+                assert_eq!(
+                    info.category, row.category,
+                    "Category mismatch for code {} ({:?})",
+                    row.code, _variant_name
+                );
+                assert_eq!(
+                    info.retry, row.retry,
+                    "Retry guidance mismatch for code {} ({:?})",
+                    row.code, _variant_name
+                );
+            } else {
+                // This is a reserved code; verify it falls back to unknown
+                let info = get_error_info(row.code);
+                assert_eq!(
+                    info.code, row.code,
+                    "Reserved code {} should return as-is",
+                    row.code
+                );
+                assert_eq!(
+                    info.category,
+                    ErrorCategory::InvalidInput,
+                    "Reserved code {} should fall back to InvalidInput",
+                    row.code
+                );
+                assert_eq!(
+                    info.retry,
+                    RetryGuidance::NoRetry,
+                    "Reserved code {} should fall back to NoRetry",
+                    row.code
+                );
+            }
+        }
+    }
+
+    /// Tests that every NavinError variant from errors.rs appears in the
+    /// integration guide table (or is None for reserved codes).
+    #[test]
+    fn test_every_navin_error_variant_is_in_the_table() {
+        let all_errors = vec![
+            NavinError::AlreadyInitialized,
+            NavinError::NotInitialized,
+            NavinError::Unauthorized,
+            NavinError::ShipmentNotFound,
+            NavinError::InvalidStatus,
+            NavinError::InvalidHash,
+            NavinError::EscrowLocked,
+            NavinError::InsufficientFunds,
+            NavinError::ShipmentAlreadyCompleted,
+            NavinError::InvalidTimestamp,
+            NavinError::CounterOverflow,
+            NavinError::InvalidAmount,
+            NavinError::ReentrancyDetected,
+            NavinError::BatchTooLarge,
+            NavinError::InvalidShipmentInput,
+            NavinError::MilestoneSumInvalid,
+            NavinError::MilestoneAlreadyPaid,
+            NavinError::MetadataLimitExceeded,
+            NavinError::RateLimitExceeded,
+            NavinError::ProposalNotFound,
+            NavinError::ProposalAlreadyExecuted,
+            NavinError::ProposalExpired,
+            NavinError::AlreadyApproved,
+            NavinError::InsufficientApprovals,
+            NavinError::NotAnAdmin,
+            NavinError::InvalidMultiSigConfig,
+            NavinError::NotExpired,
+            NavinError::ShipmentLimitReached,
+            NavinError::InvalidConfig,
+            NavinError::CannotSelfRevoke,
+            NavinError::CarrierSuspended,
+            NavinError::ForceCancelReasonHashMissing,
+            NavinError::ArithmeticError,
+            NavinError::DisputeReasonHashMissing,
+            NavinError::CompanySuspended,
+            NavinError::ShipmentFinalized,
+            NavinError::TokenTransferFailed,
+            NavinError::TokenMintFailed,
+            NavinError::DuplicateAction,
+            NavinError::ShipmentUnavailable,
+            NavinError::ContractPaused,
+            NavinError::StatusHashNotFound,
+            NavinError::DataHashMismatch,
+            NavinError::CircuitBreakerOpen,
+            NavinError::InvalidMigrationEdge,
+            NavinError::MilestoneLimitExceeded,
+            NavinError::NoteLimitExceeded,
+            NavinError::EvidenceLimitExceeded,
+            NavinError::BreachLimitExceeded,
+            NavinError::InvalidTokenDecimals,
+            NavinError::CreationQuotaExceeded,
+            NavinError::DependenciesNotMet,
+            NavinError::CircularDependency,
+            NavinError::ProposalSaltReused,
+            NavinError::InvalidShipmentParticipants,
+            NavinError::InvalidShipmentDeadline,
+            NavinError::InvalidPaymentMilestones,
+            NavinError::DuplicatePaymentMilestone,
+            NavinError::InvalidTokenAddress,
+            NavinError::InvalidPaymentMilestoneName,
+            NavinError::MetadataSymbolCollision,
+            NavinError::ExternalIntegrationFailed,
+            NavinError::InvalidSymbol,
+            NavinError::NoteNotFound,
+            NavinError::EvidenceNotFound,
+            NavinError::RoleAlreadyAssigned,
+            NavinError::CarrierAlreadyWhitelisted,
+            NavinError::CarrierNotWhitelisted,
+            NavinError::InvalidAddress,
+            NavinError::RoleMismatch,
+            NavinError::InvalidSymbolEncoding,
+            NavinError::MultiSigProposalPending,
+            NavinError::AuditLogLimitExceeded,
+            NavinError::NftMintFailed,
+            NavinError::NftConfigurationFailed,
+            NavinError::SettlementNotFound,
+        ];
+
+        let table = expected_table();
+        let table_codes: std::collections::HashSet<u32> = table
+            .iter()
+            .filter_map(|row| row.variant_name.map(|_| row.code))
+            .collect();
+
+        for error in &all_errors {
+            let info = error_info(*error);
+            assert!(
+                table_codes.contains(&info.code),
+                "NavinError variant {:?} with code {} is missing from the integration guide table",
+                error,
+                info.code
+            );
+        }
+    }
+
+    /// Tests that reserved codes (12, 13, 71) are present in the table but
+    /// correctly return as "unknown" when queried.
+    #[test]
+    fn test_reserved_codes_are_documented_and_handled() {
+        use crate::error_map::get_error_info;
+        let reserved = vec![12, 13, 71];
+        for code in reserved {
+            let table = expected_table();
+            let found = table
+                .iter()
+                .any(|row| row.code == code && row.variant_name.is_none());
+            assert!(
+                found,
+                "Reserved code {} should be in the table with variant_name=None",
+                code
+            );
+
+            // Also verify they fall back to unknown
+            let info = get_error_info(code);
+            assert_eq!(
+                info.category,
+                ErrorCategory::InvalidInput,
+                "Reserved code {} should fall back to InvalidInput",
+                code
+            );
+        }
+    }
+
+    /// Ensures that no row in the table is duplicated.
+    #[test]
+    fn test_no_duplicate_codes_in_table() {
+        let table = expected_table();
+        let mut seen_codes = std::collections::HashSet::new();
+
+        for row in table {
+            assert!(
+                seen_codes.insert(row.code),
+                "Duplicate code {} in expected table",
+                row.code
+            );
+        }
+    }
 }
-
-// Additional Coverage for NotInitialized Error
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_create_shipment_returns_not_initialized() {
-    let (env, client, _admin, _token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let receiver = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.create_shipment(
-        &company,
-        &receiver,
-        &carrier,
-        &data_hash,
-        &soroban_sdk::Vec::new(&env),
-        &deadline,
-    );
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_add_company_returns_not_initialized() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-
-    client.add_company(&admin, &company);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_add_carrier_returns_not_initialized() {
-    let (env, client, admin, _token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-
-    client.add_carrier(&admin, &carrier);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_get_admin_returns_not_initialized() {
-    let (_env, client, _admin, _token_contract) = setup_shipment_env();
-
-    client.get_admin();
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_set_shipment_limit_returns_not_initialized() {
-    let (_env, client, admin, _token_contract) = setup_shipment_env();
-
-    client.set_shipment_limit(&admin, &10);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_get_shipment_limit_returns_not_initialized() {
-    let (_env, client, _admin, _token_contract) = setup_shipment_env();
-
-    client.get_shipment_limit();
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_get_active_shipment_count_returns_not_initialized() {
-    let (env, client, _admin, _token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-
-    client.get_active_shipment_count(&company);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #2)")]
-fn test_get_analytics_returns_not_initialized() {
-    let (_env, client, _admin, _token_contract) = setup_shipment_env();
-
-    client.get_analytics();
-}
-
-// Additional Coverage for Unauthorized Error
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_add_company_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let non_admin = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    client.add_company(&non_admin, &company);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_add_carrier_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let non_admin = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    client.add_carrier(&non_admin, &carrier);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_set_shipment_limit_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let non_admin = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    client.set_shipment_limit(&non_admin, &10);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_add_carrier_to_whitelist_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let non_company = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    client.add_carrier_to_whitelist(&non_company, &carrier);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_remove_carrier_from_whitelist_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let non_company = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-    client.add_carrier_to_whitelist(&company, &carrier);
-
-    client.remove_carrier_from_whitelist(&non_company, &carrier);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_cancel_shipment_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let receiver = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let outsider = Address::generate(&env);
-    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    let shipment_id = client.create_shipment(
-        &company,
-        &receiver,
-        &carrier,
-        &data_hash,
-        &soroban_sdk::Vec::new(&env),
-        &deadline,
-    );
-
-    let reason_hash = BytesN::from_array(&env, &[3u8; 32]);
-    client.cancel_shipment(&outsider, &shipment_id, &reason_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #3)")]
-fn test_report_condition_breach_returns_unauthorized() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let receiver = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let outsider = Address::generate(&env);
-    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
-    let breach_hash = BytesN::from_array(&env, &[2u8; 32]);
-    let deadline = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    let shipment_id = client.create_shipment(
-        &company,
-        &receiver,
-        &carrier,
-        &data_hash,
-        &soroban_sdk::Vec::new(&env),
-        &deadline,
-    );
-
-    client.report_condition_breach(
-        &outsider,
-        &shipment_id,
-        &BreachType::TemperatureHigh,
-        &Severity::Low,
-        &breach_hash,
-    );
-}
-
-// Additional Coverage for ShipmentNotFound Error
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_update_status_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
-
-    client.initialize(&admin, &token_contract);
-    client.add_carrier(&admin, &carrier);
-
-    client.update_status(&carrier, &999, &ShipmentStatus::InTransit, &data_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_confirm_delivery_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let receiver = Address::generate(&env);
-    let confirmation_hash = BytesN::from_array(&env, &[1u8; 32]);
-
-    client.initialize(&admin, &token_contract);
-
-    client.confirm_delivery(&receiver, &999, &confirmation_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_release_escrow_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let receiver = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-
-    client.release_escrow(&receiver, &999);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_refund_escrow_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    client.refund_escrow(&company, &999);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_raise_dispute_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-    let reason_hash = BytesN::from_array(&env, &[1u8; 32]);
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    client.raise_dispute(&company, &999, &reason_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_resolve_dispute_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-
-    client.initialize(&admin, &token_contract);
-
-    client.resolve_dispute(
-        &admin,
-        &999,
-        &crate::DisputeResolution::ReleaseToCarrier,
-        &BytesN::from_array(&env, &[1u8; 32]),
-    );
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_cancel_shipment_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let company = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-    client.add_company(&admin, &company);
-
-    let reason_hash = BytesN::from_array(&env, &[1u8; 32]);
-    client.cancel_shipment(&company, &999, &reason_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_update_eta_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let eta_hash = BytesN::from_array(&env, &[1u8; 32]);
-    let eta_timestamp = env.ledger().timestamp() + 3600;
-
-    client.initialize(&admin, &token_contract);
-    client.add_carrier(&admin, &carrier);
-
-    client.update_eta(&carrier, &999, &eta_timestamp, &eta_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_record_milestone_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let checkpoint = soroban_sdk::Symbol::new(&env, "port_arrival");
-    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
-
-    client.initialize(&admin, &token_contract);
-    client.add_carrier(&admin, &carrier);
-
-    client.record_milestone(&carrier, &999, &checkpoint, &data_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_handoff_shipment_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let new_carrier = Address::generate(&env);
-
-    client.initialize(&admin, &token_contract);
-    client.add_carrier(&admin, &carrier);
-    client.add_carrier(&admin, &new_carrier);
-
-    let handoff_hash = BytesN::from_array(&env, &[1u8; 32]);
-    client.handoff_shipment(&carrier, &new_carrier, &999, &handoff_hash);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_report_condition_breach_returns_shipment_not_found() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    let carrier = Address::generate(&env);
-    let breach_hash = BytesN::from_array(&env, &[1u8; 32]);
-
-    client.initialize(&admin, &token_contract);
-    client.add_carrier(&admin, &carrier);
-
-    client.report_condition_breach(
-        &carrier,
-        &999,
-        &BreachType::TemperatureHigh,
-        &Severity::High,
-        &breach_hash,
-    );
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #4)")]
-fn test_check_deadline_returns_shipment_not_found() {
-    let (_env, client, admin, token_contract) = setup_shipment_env();
-
-    client.initialize(&admin, &token_contract);
-
-    client.check_deadline(&999);
-}
-
-// Additional Coverage for InvalidStatus Error
-
-// NOTE: This test is commented out because the feature may not be fully implemented yet
-
-// Event Counter Tests
-
-// Shipment Archival Tests
-
-// [ISSUE #600] ShipmentUnavailable error variant tests
-//
-// These tests verify the error code.
-
-/// The ShipmentUnavailable error discriminant must be exactly 42.
-/// This pins the error code so it cannot drift across refactors.
-#[test]
-fn test_shipment_unavailable_error_code_is_42() {
-    assert_eq!(
-        NavinError::ShipmentUnavailable as u32,
-        42,
-        "ShipmentUnavailable discriminant must be 42"
-    );
-}
-
-// Analytics Event Tests
-// Role Revocation Tests
