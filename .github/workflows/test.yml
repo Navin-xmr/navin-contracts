@@ -113,10 +113,30 @@ jobs:
       - name: Build WASM targets
         run: make build
 
+  fuzz-check:
+    name: Fuzz Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust nightly toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: nightly
+          components: rust-src
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Build all fuzz targets
+        working-directory: fuzz
+        run: cargo +nightly fuzz build --locked
+
   required-checks:
     name: Required Checks
     if: always()
-    needs: [fmt-check, test, clippy, coverage, shellcheck, wasm-build]
+    needs: [fmt-check, test, clippy, coverage, shellcheck, wasm-build, fuzz-check]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all CI jobs succeeded
@@ -127,6 +147,7 @@ jobs:
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
           WASM_BUILD_RESULT: ${{ needs['wasm-build'].result }}
+          FUZZ_CHECK_RESULT: ${{ needs['fuzz-check'].result }}
         run: |
           for result in \
             "$FMT_CHECK_RESULT" \
@@ -134,7 +155,8 @@ jobs:
             "$CLIPPY_RESULT" \
             "$COVERAGE_RESULT" \
             "$SHELLCHECK_RESULT" \
-            "$WASM_BUILD_RESULT"; do
+            "$WASM_BUILD_RESULT" \
+            "$FUZZ_CHECK_RESULT"; do
             if [[ "$result" != "success" ]]; then
               echo "A required CI job did not succeed: $result" >&2
               exit 1

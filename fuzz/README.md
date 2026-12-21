@@ -53,7 +53,7 @@ directory to `members` therefore breaks the WASM builds that the rest of the rep
 depends on:
 
 - `scripts/release-check.sh:24` — `cargo build --workspace --target wasm32-unknown-unknown --release`
-- `.github/workflows/test.yml:84` — the `wasm-build` job
+- `.github/workflows/test.yml:100` — the `wasm-build` job
 
 It also breaks linting and testing: the root manifest is virtual, so a bare
 `cargo build`/`cargo test`/`cargo clippy --all-targets` applies to *all* members.
