@@ -1130,6 +1130,13 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
             .extend_ttl(&key, threshold, extend_to);
     }
 
+    let pause_duration_key = PauseKey::ShipmentPausedSecondsAtCreation(shipment_id);
+    if env.storage().persistent().has(&pause_duration_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&pause_duration_key, threshold, extend_to);
+    }
+
     let escrow_key = escrow_key(shipment_id);
     if env.storage().persistent().has(&escrow_key) {
         env.storage()
@@ -2122,7 +2129,68 @@ pub fn is_paused(env: &Env) -> bool {
 
 /// Set the contract pause state.
 pub fn set_paused(env: &Env, paused: bool) {
+    let was_paused = is_paused(env);
+    if was_paused == paused {
+        return;
+    }
+
+    let now = env.ledger().timestamp();
+    if paused {
+        env.storage().instance().set(&PauseKey::StartedAt, &now);
+    } else if let Some(started_at) = get_pause_started_at(env) {
+        let total = get_total_paused_seconds(env).saturating_add(now.saturating_sub(started_at));
+        env.storage()
+            .instance()
+            .set(&PauseKey::TotalPausedSeconds, &total);
+        env.storage().instance().remove(&PauseKey::StartedAt);
+    }
     env.storage().instance().set(&DataKey::IsPaused, &paused);
+}
+
+/// Timestamp at which the current pause began, if the contract is paused.
+pub fn get_pause_started_at(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&PauseKey::StartedAt)
+}
+
+/// Total duration of completed pauses, in seconds.
+pub fn get_total_paused_seconds(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&PauseKey::TotalPausedSeconds)
+        .unwrap_or(0)
+}
+
+/// Record the cumulative pause duration when a shipment is created.
+pub fn set_shipment_paused_seconds_at_creation(env: &Env, shipment_id: u64) {
+    let key = PauseKey::ShipmentPausedSecondsAtCreation(shipment_id);
+    env.storage()
+        .persistent()
+        .set(&key, &get_total_paused_seconds(env));
+    let config = crate::config::get_config(env);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
+}
+
+/// Cumulative pause duration at shipment creation, absent for pre-upgrade
+/// shipments (whose pause time is counted from the feature's introduction).
+pub fn get_shipment_paused_seconds_at_creation(env: &Env, shipment_id: u64) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&PauseKey::ShipmentPausedSecondsAtCreation(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Whether the per-shipment pause-duration snapshot is still stored.
+pub fn has_shipment_paused_seconds_at_creation(env: &Env, shipment_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&PauseKey::ShipmentPausedSecondsAtCreation(shipment_id))
 }
 
 /// Returns whether the reentrancy lock is currently active.
@@ -2715,6 +2783,9 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&DataKey::ShipmentMetadata(shipment_id));
+    env.storage()
+        .persistent()
+        .remove(&PauseKey::ShipmentPausedSecondsAtCreation(shipment_id));
     // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
     remove_shipment_dependents(env, shipment_id);
     // Drop the per-visit IoT status-hash log so archived shipments stop paying

@@ -112,6 +112,9 @@ pub fn run_system_health_check_range(env: &Env, start_id: u64, limit: u64) -> Sy
 /// storage. The helper checks keys the live schema actually writes (or still
 /// reserves).
 pub(crate) fn has_orphaned_counters(env: &Env, shipment_id: u64) -> bool {
+    if storage::has_shipment_paused_seconds_at_creation(env, shipment_id) {
+        return true;
+    }
     // Scalar counter/index keys — helpers wrap the current DataKey names.
     if storage::has_event_count_entry(env, shipment_id) {
         return true;

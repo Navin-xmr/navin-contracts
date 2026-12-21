@@ -99,6 +99,7 @@ fn test_registry_walk_finds_every_key_enum() {
         "SettlementKey",
         "StatusHashKey",
         "DeliveryProofKey",
+        "PauseKey",
         "SettlementProofKey",
     ] {
         assert!(

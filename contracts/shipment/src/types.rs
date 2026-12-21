@@ -258,6 +258,18 @@ pub enum ProposalKey {
     CancelApprovals(u64),
 }
 
+/// Pause accounting keys kept outside [`DataKey`], which is at the
+/// `#[contracttype]` case limit.
+#[contracttype(export = false)]
+pub enum PauseKey {
+    /// Timestamp at which the current contract pause began.
+    StartedAt,
+    /// Total duration of completed contract pauses, in seconds.
+    TotalPausedSeconds,
+    /// Total paused duration when a shipment was created.
+    ShipmentPausedSecondsAtCreation(u64),
+}
+
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
 ///
 /// Each partial confirmation releases at least 1% of the total escrow and the
