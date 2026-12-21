@@ -46,6 +46,8 @@ pub enum AuditEventType {
     CarrierSuspended,
     /// Carrier reactivated
     CarrierReactivated,
+    /// Audit entries cleaned up by admin
+    AuditCleanup,
 }
 
 /// Audit log entry for role and permission changes
@@ -613,6 +615,19 @@ pub fn cleanup_audit_logs(
         .persistent()
         .set(&DataKey::AuditEntryCount, &live_count);
 
+    // Emit audit cleanup event when entries were removed, so indexers can
+    // mirror the deletion and keep their off-chain logs in sync.
+    if removed_count > 0 {
+        let cleanup_entry = AuditLogEntry {
+            entry_id: get_audit_entry_count(env),
+            event_type: AuditEventType::AuditCleanup,
+            actor: admin.clone(),
+            target: admin.clone(),
+            timestamp: env.ledger().timestamp(),
+        };
+        emit_audit_event(env, &cleanup_entry);
+    }
+
     Ok(removed_count)
 }
 
@@ -620,7 +635,18 @@ pub fn cleanup_audit_logs(
 // Internal helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Maximum allowed audit log entries in persistent storage before rejection.
+/// Extend the TTL of an audit persistent key using the configured shipment
+/// TTL threshold/extension. Shared with the circuit breaker so both modules
+/// use the same TTL policy for their persistent keys.
+pub(crate) fn extend_audit_key_ttl<T: Into<soroban_sdk::BytesN<32>>>(env: &Env, key: &T) {
+    let cfg = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        key,
+        cfg.shipment_ttl_threshold,
+        cfg.shipment_ttl_extension,
+    );
+}
+
 pub const MAX_AUDIT_LOG_ENTRIES: u32 = 1000;
 
 pub(crate) fn get_next_audit_entry_id(env: &Env) -> Result<u64, NavinError> {
@@ -650,15 +676,19 @@ pub(crate) fn get_audit_entry_id_limit(env: &Env) -> u64 {
 
 fn increment_audit_entry_count(env: &Env, entry_id: u64) {
     let count = get_audit_entry_count(env);
+    let live_key = AuditKey::LiveEntryAt(count);
     env.storage()
         .persistent()
-        .set(&AuditKey::LiveEntryAt(count), &entry_id);
+        .set(&live_key, &entry_id);
+    extend_audit_key_ttl(env, &live_key);
     env.storage()
         .persistent()
         .set(&DataKey::AuditEntryCount, &count.saturating_add(1));
+    extend_audit_key_ttl(env, &DataKey::AuditEntryCount);
     env.storage()
         .persistent()
         .set(&AuditKey::NextEntryId, &entry_id.saturating_add(1));
+    extend_audit_key_ttl(env, &AuditKey::NextEntryId);
 }
 
 fn ensure_audit_index(env: &Env) {
@@ -720,6 +750,7 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
         AuditEventType::CompanyReactivated => crate::event_topics::AUDIT_COMPANY_REACTIVATED,
         AuditEventType::CarrierSuspended => crate::event_topics::AUDIT_CARRIER_SUSPENDED,
         AuditEventType::CarrierReactivated => crate::event_topics::AUDIT_CARRIER_REACTIVATED,
+        AuditEventType::AuditCleanup => crate::event_topics::AUDIT_CLEANUP,
     };
 
     env.events().publish(
