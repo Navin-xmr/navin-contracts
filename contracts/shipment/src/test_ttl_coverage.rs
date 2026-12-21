@@ -475,3 +475,30 @@ fn test_extend_shipment_ttl_works_for_live_and_archived_shipments() {
     let expired = client.try_extend_shipment_ttl(&shipment_id);
     assert_eq!(expired, Err(Ok(NavinError::ShipmentNotFound)));
 }
+
+// ── #1354: geofence event counter TTL survival ──────────────────────────────
+
+#[test]
+fn test_extend_shipment_ttl_renews_geofence_event_counter() {
+    let (env, client, _admin, _token) = setup_initialized_shipment_env();
+    let shipment_id = 1u64;
+
+    env.as_contract(&client.address, || {
+        storage::increment_geofence_event_count(&env, shipment_id);
+        storage::extend_shipment_ttl(&env, shipment_id, THRESHOLD, EXTEND_TO);
+
+        let persistent = env.storage().persistent();
+        assert!(
+            persistent.get_ttl(&crate::types::GeofenceKey::GeofenceEventCount(shipment_id))
+                >= EXTEND_TO
+        );
+    });
+
+    // Advance past the default minimum persistent TTL; the counter must survive
+    // so the geofence cap does not reset while the shipment is alive.
+    advance_ledgers(&env, past_min_persistent_ttl(&env));
+
+    env.as_contract(&client.address, || {
+        assert_eq!(storage::get_geofence_event_count(&env, shipment_id), 1);
+    });
+}

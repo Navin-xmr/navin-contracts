@@ -516,6 +516,12 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             NoRetry,
             "Settlement ID does not exist.",
         ),
+        NavinError::GeofenceLimitExceeded => (
+            80,
+            LimitExceeded,
+            NoRetry,
+            "Maximum geofence events per shipment reached.",
+        ),
     };
 
     ContractErrorInfo {
@@ -604,6 +610,7 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::NftMintFailed => symbol_short!("nft_mint"),
         NavinError::NftConfigurationFailed => symbol_short!("nft_cfg"),
         NavinError::SettlementNotFound => symbol_short!("settle"),
+        NavinError::GeofenceLimitExceeded => symbol_short!("geo_lim"),
     }
 }
 
@@ -690,6 +697,7 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         77 => error_info(NavinError::NftMintFailed),
         78 => error_info(NavinError::NftConfigurationFailed),
         79 => error_info(NavinError::SettlementNotFound),
+        80 => error_info(NavinError::GeofenceLimitExceeded),
         _ => ContractErrorInfo {
             code,
             category: ErrorCategory::InvalidInput,
@@ -951,6 +959,7 @@ mod tests {
             NavinError::NftMintFailed,
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
+            NavinError::GeofenceLimitExceeded,
         ];
 
         for error in errors {
