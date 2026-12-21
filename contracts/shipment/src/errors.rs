@@ -193,6 +193,6 @@ pub enum NavinError {
     /// `ShipmentNotFound` so integrators can tell a bad settlement ID from a
     /// bad shipment ID.
     SettlementNotFound = 79,
-    /// Maximum allowed geofence events for a shipment has been reached.
-    GeofenceLimitExceeded = 80,
+    /// Proposal has been cancelled and can no longer be approved or executed.
+    ProposalCancelled = 80,
 }

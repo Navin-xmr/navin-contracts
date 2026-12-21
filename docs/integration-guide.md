@@ -1343,7 +1343,7 @@ This table contains all 77 error codes exposed by the shipment contract. Codes m
 | 77   | `NftMintFailed`                | Transient     | RetryAfterDelay       |
 | 78   | `NftConfigurationFailed`       | InvalidState  | NoRetry               |
 | 79   | `SettlementNotFound`           | NotFound      | NoRetry               |
-| 80   | `GeofenceLimitExceeded`        | LimitExceeded | NoRetry               |
+| 80   | `ProposalCancelled`            | InvalidState  | NoRetry               |
 
 ### On-Chain Error Lookup
 

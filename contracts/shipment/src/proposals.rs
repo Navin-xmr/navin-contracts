@@ -6,7 +6,9 @@
 use crate::config;
 use crate::events;
 use crate::storage;
-use crate::types::{AdminAction, Proposal, ProposalActionDigest, ShipmentStatus};
+use crate::types::{
+    AdminAction, Proposal, ProposalActionDigest, SettlementOperation, ShipmentStatus,
+};
 use crate::validation;
 use crate::NavinError;
 use soroban_sdk::xdr::ToXdr;
@@ -130,6 +132,11 @@ pub fn approve_action_internal(
     let mut proposal =
         storage::get_proposal(env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
 
+    // Check if proposal has been cancelled
+    if storage::is_proposal_cancelled(env, proposal_id) {
+        return Err(NavinError::ProposalCancelled);
+    }
+
     // Check if proposal has expired
     let now = env.ledger().timestamp();
     if now > proposal.expires_at {
@@ -164,10 +171,85 @@ pub fn approve_action_internal(
     Ok(())
 }
 
+/// Cancel a pending proposal so it can no longer be approved or executed and
+/// no longer blocks `init_multisig` rotation.
+///
+/// Cancellation succeeds immediately when called by the proposal's own
+/// proposer or by the contract admin. Any other multi-sig admin may also cast
+/// a cancellation vote; once the number of distinct cancellation votes reaches
+/// the multi-sig threshold, the proposal is cancelled.
+pub fn cancel_proposal_internal(
+    env: &Env,
+    caller: &Address,
+    proposal_id: u64,
+) -> Result<(), NavinError> {
+    crate::require_initialized(env)?;
+    crate::require_not_paused(env)?;
+    caller.require_auth();
+
+    let proposal = storage::get_proposal(env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
+
+    if storage::is_proposal_cancelled(env, proposal_id) {
+        return Err(NavinError::ProposalCancelled);
+    }
+
+    if proposal.executed {
+        return Err(NavinError::ProposalAlreadyExecuted);
+    }
+
+    let now = env.ledger().timestamp();
+    if now > proposal.expires_at {
+        return Err(NavinError::ProposalExpired);
+    }
+
+    let is_proposer = proposal.proposer == *caller;
+    let is_contract_admin = storage::get_admin(env) == *caller;
+    let is_multisig_admin = storage::is_admin(env, caller);
+
+    if !is_proposer && !is_contract_admin && !is_multisig_admin {
+        return Err(NavinError::Unauthorized);
+    }
+
+    if is_proposer || is_contract_admin {
+        storage::set_proposal_cancelled(env, proposal_id, proposal.expires_at);
+        storage::extend_proposal_ttl(env, proposal_id, proposal.expires_at);
+        events::emit_proposal_cancelled(env, proposal_id, caller);
+        return Ok(());
+    }
+
+    let mut cancel_approvals = storage::get_proposal_cancel_approvals(env, proposal_id);
+    for existing in cancel_approvals.iter() {
+        if existing == *caller {
+            return Err(NavinError::AlreadyApproved);
+        }
+    }
+    cancel_approvals.push_back(caller.clone());
+    storage::set_proposal_cancel_approvals(
+        env,
+        proposal_id,
+        &cancel_approvals,
+        proposal.expires_at,
+    );
+
+    let threshold = storage::get_multisig_threshold(env).unwrap_or(2);
+    if cancel_approvals.len() >= threshold {
+        storage::set_proposal_cancelled(env, proposal_id, proposal.expires_at);
+        events::emit_proposal_cancelled(env, proposal_id, caller);
+    }
+    storage::extend_proposal_ttl(env, proposal_id, proposal.expires_at);
+
+    Ok(())
+}
+
 /// Internal function to execute a proposal.
 pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), NavinError> {
     let mut proposal =
         storage::get_proposal(env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
+
+    // Check if proposal has been cancelled
+    if storage::is_proposal_cancelled(env, proposal_id) {
+        return Err(NavinError::ProposalCancelled);
+    }
 
     // Check if proposal has expired
     let now = env.ledger().timestamp();
@@ -224,40 +306,17 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
 
             let escrow_amount = shipment.escrow_amount;
             if escrow_amount > 0 {
-                // Get token contract address
-                if let Some(token_contract) = storage::get_token_contract(env) {
-                    // Transfer tokens from this contract to carrier
-                    let contract_address = env.current_contract_address();
-                    crate::invoke_token_transfer(
-                        env,
-                        &token_contract,
-                        &contract_address,
-                        &shipment.carrier,
-                        escrow_amount,
-                    )?;
-                }
-
-                shipment.escrow_amount = 0;
-                events::emit_escrow_released(
+                let destination = shipment.carrier.clone();
+                crate::settle_escrow(
                     env,
-                    shipment_id,
-                    &shipment.carrier,
-                    escrow_amount,
-                    &ShipmentStatus::Delivered,
-                );
+                    &mut shipment,
+                    &destination,
+                    SettlementOperation::Release,
+                    ShipmentStatus::Delivered,
+                )?;
+            } else {
+                crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Delivered)?;
             }
-
-            let old_status = shipment.status.clone();
-            shipment.status = ShipmentStatus::Delivered;
-            shipment.updated_at = env.ledger().timestamp();
-            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
-
-            storage::decrement_status_count(env, &old_status);
-            storage::increment_status_count(env, &shipment.status);
-            storage::decrement_active_shipment_count(env, &shipment.sender);
-
-            crate::finalize_if_settled(env, &mut shipment);
-            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-release event with reason hash for audit trail
             events::emit_force_released(
@@ -284,40 +343,17 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
 
             let escrow_amount = shipment.escrow_amount;
             if escrow_amount > 0 {
-                // Get token contract address
-                if let Some(token_contract) = storage::get_token_contract(env) {
-                    // Transfer tokens from this contract to company
-                    let contract_address = env.current_contract_address();
-                    crate::invoke_token_transfer(
-                        env,
-                        &token_contract,
-                        &contract_address,
-                        &shipment.sender,
-                        escrow_amount,
-                    )?;
-                }
-
-                shipment.escrow_amount = 0;
-                events::emit_escrow_refunded(
+                let destination = shipment.sender.clone();
+                crate::settle_escrow(
                     env,
-                    shipment_id,
-                    &shipment.sender,
-                    escrow_amount,
-                    &ShipmentStatus::Cancelled,
-                );
+                    &mut shipment,
+                    &destination,
+                    SettlementOperation::Refund,
+                    ShipmentStatus::Cancelled,
+                )?;
+            } else {
+                crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Cancelled)?;
             }
-
-            let old_status = shipment.status.clone();
-            shipment.status = ShipmentStatus::Cancelled;
-            shipment.updated_at = env.ledger().timestamp();
-            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
-
-            storage::decrement_status_count(env, &old_status);
-            storage::increment_status_count(env, &shipment.status);
-            storage::decrement_active_shipment_count(env, &shipment.sender);
-
-            crate::finalize_if_settled(env, &mut shipment);
-            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-refund event with reason hash for audit trail
             events::emit_force_refunded(

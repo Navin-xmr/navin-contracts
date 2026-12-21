@@ -11,6 +11,9 @@
 mod tests {
     extern crate std;
 
+    use std::vec;
+    use std::vec::Vec;
+
     use crate::error_map::{error_info, ErrorCategory, RetryGuidance};
     use crate::errors::NavinError;
     use std::vec;
@@ -507,8 +510,8 @@ mod tests {
             },
             ErrorTableRow {
                 code: 80,
-                variant_name: Some("GeofenceLimitExceeded"),
-                category: LimitExceeded,
+                variant_name: Some("ProposalCancelled"),
+                category: InvalidState,
                 retry: NoRetry,
             },
         ]
@@ -660,7 +663,7 @@ mod tests {
             NavinError::NftMintFailed,
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
-            NavinError::GeofenceLimitExceeded,
+            NavinError::ProposalCancelled,
         ];
 
         let table = expected_table();

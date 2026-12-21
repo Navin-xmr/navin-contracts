@@ -245,23 +245,18 @@ pub enum MilestoneKey {
     CheckpointRecorded(u64, Symbol),
 }
 
-/// Storage keys for per-shipment geofence event tracking (issue #1354).
+/// Storage keys for multi-sig proposal cancellation state (issue #1365).
 ///
-/// Kept separate from [`DataKey`] because `DataKey` is already at the
-/// `#[contracttype]` case limit (see [`DisputeKey`], [`SettlementKey`],
-/// [`StatusHashKey`], and [`DeliveryProofKey`]).
+/// Kept separate from [`DataKey`] (which is at the `#[contracttype]` case limit)
+/// and stored outside [`Proposal`] so proposals persisted before an upgrade
+/// continue to decode without breaking storage compatibility.
 #[contracttype(export = false)]
-pub enum GeofenceKey {
-    /// Counter for geofence events emitted for a shipment.
-    GeofenceEventCount(u64),
+pub enum ProposalKey {
+    /// Whether a proposal has been cancelled (`proposal_id -> bool`).
+    ProposalCancelled(u64),
+    /// Multi-sig admins who have voted to cancel a proposal (`proposal_id -> Vec<Address>`).
+    CancelApprovals(u64),
 }
-
-/// Maximum number of geofence events allowed per shipment (issue #1354).
-///
-/// Matches the default per-shipment cap used by sibling event guards
-/// (`max_milestones_per_shipment`, `max_breaches_per_shipment`) while avoiding
-/// a layout change to on-chain [`crate::config::ContractConfig`] storage.
-pub const MAX_GEOFENCE_EVENTS_PER_SHIPMENT: u32 = 255;
 
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
 ///
