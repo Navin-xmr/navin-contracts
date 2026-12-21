@@ -16,6 +16,8 @@ mod tests {
 
     use crate::error_map::{error_info, ErrorCategory, RetryGuidance};
     use crate::errors::NavinError;
+    use std::vec;
+    use std::vec::Vec;
 
     /// Defines the expected content of the integration guide error table.
     /// Each tuple is (code, variant_name, category, retry_guidance).

@@ -192,6 +192,16 @@ Append-only log of every `confirm_partial_delivery` hash for a shipment,
 bounded by `MAX_PARTIAL_DELIVERY_PROOFS`, plus the cumulative percentage
 confirmed via partial-delivery slices (`PartialPercent`).
 
+## `GeofenceKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `GeofenceKey::GeofenceEventCount(u64)` | Persistent |
+
+Per-shipment count of emitted geofence events, bounded by
+`MAX_GEOFENCE_EVENTS_PER_SHIPMENT`. Extended with shipment TTL and purged when
+the shipment is archived.
+
 ## `SettlementProofKey` (private, `contracts/shipment/src/lib.rs`)
 
 | Key | Tier |

@@ -1232,6 +1232,13 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
     if persistent.has(&partial_percent_key) {
         persistent.extend_ttl(&partial_percent_key, threshold, extend_to);
     }
+
+    // Keep the per-shipment geofence event counter alive while the shipment is
+    // active so the cap does not silently reset mid-lifecycle (#1354).
+    let geofence_count_key = GeofenceKey::GeofenceEventCount(shipment_id);
+    if persistent.has(&geofence_count_key) {
+        persistent.extend_ttl(&geofence_count_key, threshold, extend_to);
+    }
 }
 
 /// Backwards-compatible wrapper used by existing contract code/tests.
@@ -1982,6 +1989,43 @@ pub fn increment_breach_event_count(env: &Env, shipment_id: u64) {
     );
 }
 
+/// Get the geofence event count for a shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `u32` - The number of geofence events emitted for this shipment.
+pub fn get_geofence_event_count(env: &Env, shipment_id: u64) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&GeofenceKey::GeofenceEventCount(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Increment the geofence event count for a shipment and extend its TTL.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+pub fn increment_geofence_event_count(env: &Env, shipment_id: u64) {
+    let key = GeofenceKey::GeofenceEventCount(shipment_id);
+    let current = get_geofence_event_count(env, shipment_id);
+    env.storage()
+        .persistent()
+        .set(&key, &current.saturating_add(1));
+    let config = crate::config::get_config(env);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
+}
+
 // ============= Event Counter Storage Functions =============
 
 /// Get the event count for a shipment.
@@ -2614,7 +2658,8 @@ pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
 /// also exposed for direct invocation in tests. Each key is removed from persistent storage
 /// if present, preventing unbounded growth of `ConfirmationHash`, `LastStatusUpdate`,
 /// `DeadlineWarningEmitted`, `BreachEventCount`, `MilestoneEventCount`, `EventCount`,
-/// `ShipmentDependents`, `EscrowFreezeReasonByShipment`, and `ActiveSettlement` entries.
+/// `GeofenceKey::GeofenceEventCount`, `ShipmentDependents`, `EscrowFreezeReasonByShipment`,
+/// and `ActiveSettlement` entries.
 /// The per-visit status-hash log and the partial-delivery proof log are purged
 /// alongside them.
 pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
@@ -2682,6 +2727,10 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&DeliveryProofKey::PartialPercent(shipment_id));
+    // Remove the per-shipment geofence counter when the shipment is archived (#1354).
+    env.storage()
+        .persistent()
+        .remove(&GeofenceKey::GeofenceEventCount(shipment_id));
 }
 
 #[cfg(test)]
