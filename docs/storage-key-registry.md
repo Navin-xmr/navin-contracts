@@ -200,6 +200,16 @@ confirmed via partial-delivery slices (`PartialPercent`).
 
 Marks that the settlement proof NFT for a shipment has been minted.
 
+## `ProposalKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `ProposalKey::ProposalCancelled(u64)` | Persistent |
+| `ProposalKey::CancelApprovals(u64)` | Persistent |
+
+Tracks proposal cancellation state and multi-sig cancel votes outside
+`Proposal` so proposals stored before an upgrade continue to decode cleanly.
+
 ## Storage Key Wrapper Helpers
 
 The `storage` module provides convenience wrapper functions to simplify key construction and reduce the chance of errors when working with common keys. These helpers wrap the `DataKey` enum variants and make repeated key assembly easier to read and maintain.

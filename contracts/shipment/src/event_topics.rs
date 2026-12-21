@@ -160,6 +160,9 @@ pub const PROPOSAL_APPROVED: &str = "approve";
 /// Emitted when a multisig proposal is executed.
 pub const PROPOSAL_EXECUTED: &str = "executed";
 
+/// Emitted when a multisig proposal is cancelled.
+pub const PROPOSAL_CANCELLED: &str = "proposal_cancelled";
+
 // ── Audit trail ───────────────────────────────────────────────────────────────
 
 /// Emitted when an audit-log entry records a role assignment.
@@ -337,6 +340,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     MULTISIG_INITIALIZED,
     PROPOSAL_APPROVED,
     PROPOSAL_EXECUTED,
+    PROPOSAL_CANCELLED,
     AUDIT_ROLE_ASSIGNED,
     AUDIT_ROLE_REVOKED,
     AUDIT_ROLE_SUSPENDED,
@@ -408,6 +412,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (SHIPMENT_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
     (COMPANY_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
     (PROPOSAL_DIGEST, HASH_DOMAIN_ADMIN),
+    (PROPOSAL_CANCELLED, HASH_DOMAIN_ADMIN),
     (CONFIG_UPDATED, HASH_DOMAIN_ADMIN),
     (QUOTA_SET, HASH_DOMAIN_ADMIN),
     // RBAC
@@ -533,6 +538,7 @@ mod tests {
             "ms_init",
             "approve",
             "executed",
+            "proposal_cancelled",
             "audit_role_assigned",
             "audit_role_revoked",
             "audit_role_suspended",

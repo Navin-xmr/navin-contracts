@@ -575,7 +575,7 @@ fn settle_escrow_amount(
 /// non-terminal state for `Cancelled`, `Delivered` or `PartiallyRefunded`
 /// (all terminal for counting purposes), matching what every settlement
 /// caller did inline before the #1224 unification.
-fn apply_settlement_status(
+pub(crate) fn apply_settlement_status(
     env: &Env,
     shipment: &mut Shipment,
     next_status: ShipmentStatus,
@@ -612,7 +612,7 @@ fn apply_settlement_status(
 /// Settle the shipment's **full** escrow balance to `destination` and move the
 /// shipment to `next_status`. The canonical escrow-settlement entry point:
 /// `settle_escrow_amount` (funds) + `apply_settlement_status` (lifecycle).
-fn settle_escrow(
+pub(crate) fn settle_escrow(
     env: &Env,
     shipment: &mut Shipment,
     destination: &Address,
@@ -2802,12 +2802,13 @@ impl NavinShipment {
     /// * `Result<u64, NavinError>` - Newly created shipment ID.
     ///
     /// # Errors
-    /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::Unauthorized` - If caller isn't a Company.
-    /// * `NavinError::InvalidHash` - If data_hash is all zeros.
-    /// * `NavinError::MilestoneSumInvalid` - If milestone percentages do not equal 100%.
-    /// * `NavinError::CounterOverflow` - If total shipment count overflows max u64.
-    /// * `NavinError::InvalidTimestamp` - If the deadline is not strictly in the future.
+    /// * `NavinError::NotInitialized` - Contract not initialized.
+    /// * `NavinError::Unauthorized` - Caller is not a Company.
+    /// * `NavinError::InvalidShipmentParticipants` - Participants are not distinct.
+    /// * `NavinError::InvalidHash` - `data_hash` is all zeros.
+    /// * `NavinError::MilestoneSumInvalid` - Milestone percentages do not sum to 100%.
+    /// * `NavinError::CounterOverflow` - Shipment counter overflow.
+    /// * `NavinError::InvalidShipmentDeadline` - Deadline is not strictly in the future.
     ///
     /// # Examples
     ///
@@ -2931,7 +2932,7 @@ impl NavinShipment {
     }
 
     /// Create multiple shipments in a single atomic transaction.
-    /// Limit: 10 shipments per batch.
+    /// Limit: `batch_operation_limit` shipments per batch.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -2944,11 +2945,11 @@ impl NavinShipment {
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
     /// * `NavinError::Unauthorized` - If caller isn't a Company.
-    /// * `NavinError::BatchTooLarge` - If more than 10 shipments are submitted.
-    /// * `NavinError::InvalidShipmentInput` - If receiver matches carrier for any shipment.
+    /// * `NavinError::BatchTooLarge` - If more than `batch_operation_limit` shipments are submitted.
+    /// * `NavinError::InvalidShipmentParticipants` - If sender, receiver, and carrier are not distinct for any shipment.
     /// * `NavinError::InvalidHash` - If any data_hash is all zeros.
     /// * `NavinError::MilestoneSumInvalid` - If payment milestones are invalid per item.
-    /// * `NavinError::InvalidTimestamp` - If the deadline is not strictly in the future.
+    /// * `NavinError::InvalidShipmentDeadline` - If the deadline is not strictly in the future.
     ///
     /// # Examples
     /// ```rust
@@ -3169,7 +3170,6 @@ impl NavinShipment {
     }
 
     /// Retrieve the creation timestamp for a shipment.
-    /// Retrieve the immutable sender (creator) identity for a shipment.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -3177,13 +3177,23 @@ impl NavinShipment {
     ///
     /// # Returns
     /// * `Result<u64, NavinError>` - Ledger timestamp of creation.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_created_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
         let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.created_at)
     }
 
-    /// Retrieve the last update timestamp for a shipment.
+    /// Retrieve the immutable sender (creator) identity for a shipment.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - ID of the shipment.
+    ///
+    /// # Returns
     /// * `Result<Address, NavinError>` - Address that originally created the shipment.
     ///
     /// # Errors
@@ -3195,7 +3205,7 @@ impl NavinShipment {
         Ok(shipment.sender)
     }
 
-    /// Retrieve the immutable carrier identity for a shipment.
+    /// Retrieve the last update timestamp for a shipment.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -3203,13 +3213,24 @@ impl NavinShipment {
     ///
     /// # Returns
     /// * `Result<u64, NavinError>` - Ledger timestamp of the last update.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_updated_at(env: Env, shipment_id: u64) -> Result<u64, NavinError> {
         require_initialized(&env)?;
         let mut shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.updated_at)
     }
 
-    /// * `Result<Address, NavinError>` - Address designated as shipment carrier at creation.
+    /// Retrieve the carrier address assigned to a shipment.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - ID of the shipment.
+    ///
+    /// # Returns
+    /// * `Result<Address, NavinError>` - Address of the carrier assigned to the shipment.
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
@@ -3220,6 +3241,13 @@ impl NavinShipment {
         Ok(shipment.carrier)
     }
 
+    /// Retrieve the current lifecycle status for a shipment.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - ID of the shipment.
+    ///
+    /// # Returns
     /// * `Result<ShipmentStatus, NavinError>` - Current status in the shipment lifecycle.
     ///
     /// # Errors
@@ -3816,12 +3844,21 @@ impl NavinShipment {
 
     /// Get the active settlement ID for a shipment.
     ///
+    /// Returns `None` between transactions: every settlement is created
+    /// (`Pending`) and cleared (`Completed`) inside a single transaction, and
+    /// any failed token transfer rolls back the entire Soroban transaction.
+    /// External callers therefore always observe `None` once a transaction
+    /// settles; use [`Self::get_shipment_settlements`] to inspect a shipment's
+    /// completed settlement history, or [`Self::get_settlement`] when you
+    /// already hold a settlement ID.
+    ///
     /// # Arguments
     /// * `env` - Execution environment.
     /// * `shipment_id` - The ID of the shipment.
     ///
     /// # Returns
-    /// * `Result<Option<u64>, NavinError>` - The active settlement ID if one exists.
+    /// * `Result<Option<u64>, NavinError>` - The in-flight settlement ID if one
+    ///   is currently active, or `None` between transactions.
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
@@ -3833,6 +3870,60 @@ impl NavinShipment {
     pub fn get_active_settlement(env: Env, shipment_id: u64) -> Result<Option<u64>, NavinError> {
         require_initialized(&env)?;
         Ok(storage::get_active_settlement(&env, shipment_id))
+    }
+
+    /// Retrieve paginated settlement history for a shipment, oldest first.
+    ///
+    /// `limit` is capped at the contract's batch query limit
+    /// (`MAX_BATCH_QUERY_SIZE`). Returns an empty list if the shipment has no
+    /// settlement records or if `offset` is at or past the end of the history.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - The ID of the shipment.
+    /// * `offset` - Zero-based index of the first record to return.
+    /// * `limit` - Maximum number of records to return (capped at the batch query limit).
+    ///
+    /// # Returns
+    /// * `Result<Vec<SettlementRecord>, NavinError>` - Settlement records for
+    ///   the shipment in chronological (oldest-first) order.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If no shipment exists with `shipment_id`.
+    ///
+    /// # Examples
+    /// ```rust
+    /// // let records = contract.get_shipment_settlements(&env, 1, 0, 10);
+    /// ```
+    pub fn get_shipment_settlements(
+        env: Env,
+        shipment_id: u64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<SettlementRecord>, NavinError> {
+        require_initialized(&env)?;
+        require_shipment_exists(&env, shipment_id)?;
+
+        let ids = storage::get_shipment_settlement_ids(&env, shipment_id);
+        let total = ids.len();
+        let capped_limit = limit.min(effective_batch_query_limit(&env));
+
+        let mut records = Vec::new(&env);
+        if offset >= total || capped_limit == 0 {
+            return Ok(records);
+        }
+
+        let end = offset.saturating_add(capped_limit).min(total);
+        for idx in offset..end {
+            if let Some(settlement_id) = ids.get(idx) {
+                if let Some(record) = storage::get_settlement(&env, settlement_id) {
+                    records.push_back(record);
+                }
+            }
+        }
+
+        Ok(records)
     }
 
     /// Get the total number of settlements created.
@@ -3890,16 +3981,6 @@ impl NavinShipment {
         Ok(results)
     }
 
-    /// Get the event count for a shipment.
-    /// Returns the number of events emitted for this shipment.
-    /// Returns 0 for brand-new shipments or shipments with no events yet.
-    ///
-    /// # Arguments
-    /// * `env` - Execution environment.
-    /// * `shipment_id` - ID of the shipment.
-    ///
-    /// # Returns
-    /// * `Result<u32, NavinError>` - The number of events emitted for this shipment.
     /// Get the event count for a shipment.
     /// Returns the number of events emitted for this shipment.
     /// Returns 0 for brand-new shipments or shipments with no events yet.
@@ -5047,9 +5128,11 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - Contract not initialized.
+    /// * `NavinError::ContractPaused` - Contract is paused.
     /// * `NavinError::Unauthorized` - Caller is not the admin.
+    /// * `NavinError::ForceCancelReasonHashMissing` - `reason_hash` is all zeros.
     /// * `NavinError::ShipmentNotFound` - Shipment does not exist.
-    /// * `NavinError::InvalidHash` - `reason_hash` is all zeros.
+    /// * `NavinError::ShipmentFinalized` - Shipment is already finalized.
     /// * `NavinError::ShipmentAlreadyCompleted` - Shipment is already Delivered or Cancelled.
     ///
     /// # Examples
@@ -6200,7 +6283,10 @@ impl NavinShipment {
             let counter = storage::get_proposal_counter(&env);
             for id in 1..=counter {
                 if let Some(proposal) = storage::get_proposal(&env, id) {
-                    if !proposal.executed && proposal.expires_at > env.ledger().timestamp() {
+                    if !proposal.executed
+                        && !storage::is_proposal_cancelled(&env, id)
+                        && proposal.expires_at > env.ledger().timestamp()
+                    {
                         return Err(NavinError::MultiSigProposalPending);
                     }
                 }
@@ -6336,8 +6422,10 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ContractPaused` - If contract is paused.
     /// * `NavinError::NotAnAdmin` - If caller is not in the admin list.
     /// * `NavinError::ProposalNotFound` - If proposal doesn't exist.
+    /// * `NavinError::ProposalCancelled` - If proposal has been cancelled.
     /// * `NavinError::ProposalExpired` - If proposal has expired.
     /// * `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.
     /// * `NavinError::AlreadyApproved` - If admin already approved this proposal.
@@ -6348,6 +6436,64 @@ impl NavinShipment {
     /// ```
     pub fn approve_action(env: Env, approver: Address, proposal_id: u64) -> Result<(), NavinError> {
         proposals::approve_action_internal(&env, &approver, proposal_id)
+    }
+
+    /// Cancel a pending multi-sig proposal.
+    ///
+    /// A proposer may cancel their own proposal immediately, and the contract
+    /// admin may cancel any pending proposal immediately so a hostile signer
+    /// cannot block admin-set rotation via `init_multisig`. Any other
+    /// multi-sig admin may also vote to cancel; once cancellation votes reach
+    /// the multi-sig threshold, the proposal is cancelled.
+    ///
+    /// Emits `proposal_cancelled` when cancellation takes effect. Cancelled
+    /// proposals can no longer be approved or executed and are ignored by the
+    /// `init_multisig` pending-proposal check.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `caller` - Proposer, contract admin, or multi-sig admin requesting cancellation.
+    /// * `proposal_id` - ID of the proposal to cancel.
+    ///
+    /// # Returns
+    /// * `Result<(), NavinError>` - Ok if cancelled or if the cancellation vote was recorded.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ContractPaused` - If contract is paused.
+    /// * `NavinError::ProposalNotFound` - If proposal doesn't exist.
+    /// * `NavinError::ProposalCancelled` - If proposal is already cancelled.
+    /// * `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.
+    /// * `NavinError::ProposalExpired` - If proposal has already expired.
+    /// * `NavinError::Unauthorized` - If caller is not the proposer, contract admin, or a multi-sig admin.
+    /// * `NavinError::AlreadyApproved` - If a multi-sig admin has already voted to cancel this proposal.
+    ///
+    /// # Examples
+    /// ```rust
+    /// // contract.cancel_proposal(&env, &proposer, 1);
+    /// ```
+    pub fn cancel_proposal(env: Env, caller: Address, proposal_id: u64) -> Result<(), NavinError> {
+        proposals::cancel_proposal_internal(&env, &caller, proposal_id)
+    }
+
+    /// Check whether a multi-sig proposal has been cancelled.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `proposal_id` - ID of the proposal.
+    ///
+    /// # Returns
+    /// * `Result<bool, NavinError>` - `true` if the proposal has been cancelled.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ProposalNotFound` - If proposal doesn't exist.
+    pub fn is_proposal_cancelled(env: Env, proposal_id: u64) -> Result<bool, NavinError> {
+        require_initialized(&env)?;
+        if storage::get_proposal(&env, proposal_id).is_none() {
+            return Err(NavinError::ProposalNotFound);
+        }
+        Ok(storage::is_proposal_cancelled(&env, proposal_id))
     }
 
     /// Execute a proposal that has met the approval threshold.
@@ -6362,7 +6508,9 @@ impl NavinShipment {
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ContractPaused` - If contract is paused.
     /// * `NavinError::ProposalNotFound` - If proposal doesn't exist.
+    /// * `NavinError::ProposalCancelled` - If proposal has been cancelled.
     /// * `NavinError::ProposalExpired` - If proposal has expired.
     /// * `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.
     /// * `NavinError::InsufficientApprovals` - If not enough approvals.
@@ -6374,132 +6522,7 @@ impl NavinShipment {
     pub fn execute_proposal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        Self::execute_proposal_internal(env, proposal_id)
-    }
-
-    /// Internal function to execute a proposal.
-    fn execute_proposal_internal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
-        let mut proposal =
-            storage::get_proposal(&env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
-
-        // Check if proposal has expired
-        let now = env.ledger().timestamp();
-        if now > proposal.expires_at {
-            return Err(NavinError::ProposalExpired);
-        }
-
-        // Check if already executed
-        if proposal.executed {
-            return Err(NavinError::ProposalAlreadyExecuted);
-        }
-
-        // Check if threshold is met
-        let threshold = storage::get_multisig_threshold(&env).unwrap_or(2);
-        if proposal.approvals.len() < threshold {
-            return Err(NavinError::InsufficientApprovals);
-        }
-
-        // Mark as executed
-        proposal.executed = true;
-        storage::set_proposal(&env, &proposal);
-
-        // Execute the action (clone action before matching to avoid move issues)
-        let action = proposal.action.clone();
-        match action {
-            crate::types::AdminAction::Upgrade(wasm_hash) => {
-                let new_version = storage::get_version(&env)
-                    .checked_add(1)
-                    .ok_or(NavinError::CounterOverflow)?;
-
-                storage::set_version(&env, new_version);
-                events::emit_contract_upgraded(&env, &proposal.proposer, &wasm_hash, new_version);
-                env.deployer().update_current_contract_wasm(wasm_hash);
-            }
-            crate::types::AdminAction::TransferAdmin(new_admin) => {
-                let old_admin = storage::get_admin(&env);
-                storage::set_admin(&env, &new_admin);
-                storage::set_company_role(&env, &new_admin);
-                events::emit_admin_transferred(&env, &old_admin, &new_admin);
-            }
-            crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {
-                // Reason hash is mandatory and must be non-zero for audit trail.
-                validation::validate_hash(&reason_hash)?;
-
-                let mut shipment =
-                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
-
-                // Terminal shipments have already had their status/counters settled.
-                if shipment.status == ShipmentStatus::Delivered
-                    || shipment.status == ShipmentStatus::Cancelled
-                {
-                    return Err(NavinError::ShipmentAlreadyCompleted);
-                }
-
-                let escrow_amount = shipment.escrow_amount;
-                if escrow_amount > 0 {
-                    let destination = shipment.carrier.clone();
-                    settle_escrow(
-                        &env,
-                        &mut shipment,
-                        &destination,
-                        SettlementOperation::Release,
-                        ShipmentStatus::Delivered,
-                    )?;
-                } else {
-                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Delivered)?;
-                }
-
-                // Emit the dedicated force-release event with reason hash for audit trail
-                events::emit_force_released(
-                    &env,
-                    shipment_id,
-                    &proposal.proposer,
-                    &reason_hash,
-                    escrow_amount,
-                );
-            }
-            crate::types::AdminAction::ForceRefund(shipment_id, reason_hash) => {
-                // Reason hash is mandatory and must be non-zero for audit trail.
-                validation::validate_hash(&reason_hash)?;
-
-                let mut shipment =
-                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
-
-                // Terminal shipments have already had their status/counters settled.
-                if shipment.status == ShipmentStatus::Delivered
-                    || shipment.status == ShipmentStatus::Cancelled
-                {
-                    return Err(NavinError::ShipmentAlreadyCompleted);
-                }
-
-                let escrow_amount = shipment.escrow_amount;
-                if escrow_amount > 0 {
-                    let destination = shipment.sender.clone();
-                    settle_escrow(
-                        &env,
-                        &mut shipment,
-                        &destination,
-                        SettlementOperation::Refund,
-                        ShipmentStatus::Cancelled,
-                    )?;
-                } else {
-                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Cancelled)?;
-                }
-
-                // Emit the dedicated force-refund event with reason hash for audit trail
-                events::emit_force_refunded(
-                    &env,
-                    shipment_id,
-                    &proposal.proposer,
-                    &reason_hash,
-                    escrow_amount,
-                );
-            }
-        }
-
-        events::emit_proposal_executed(&env, proposal_id, &proposal.action);
-
-        Ok(())
+        proposals::execute_proposal_internal(&env, proposal_id)
     }
 
     /// Get a proposal by ID.

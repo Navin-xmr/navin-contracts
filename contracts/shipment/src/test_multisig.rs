@@ -532,6 +532,279 @@ fn test_execute_proposal_insufficient_approvals() {
     client.execute_proposal(&proposal_id);
 }
 
+// ── #1365: cancel_proposal and admin-set rotation unblocking ─────────────────
+
+#[test]
+fn test_proposer_can_cancel_own_proposal_and_blocks_approval_and_execution() {
+    use soroban_sdk::testutils::Events as _;
+
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let action = crate::AdminAction::TransferAdmin(Address::generate(&env));
+    let proposal_id = client.propose_action(&admin1, &action);
+    assert!(!client.is_proposal_cancelled(&proposal_id));
+
+    client.cancel_proposal(&admin1, &proposal_id);
+
+    // Verify proposal_cancelled event was emitted (must inspect before the next contract call).
+    let cancelled_topic = soroban_sdk::Symbol::new(&env, crate::event_topics::PROPOSAL_CANCELLED);
+    let has_cancelled_event = env.events().all().iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env, &t).ok())
+            == Some(cancelled_topic.clone())
+    });
+    assert!(has_cancelled_event);
+
+    assert!(client.is_proposal_cancelled(&proposal_id));
+
+    // Approving, executing, or cancelling again all return ProposalCancelled.
+    assert_eq!(
+        client.try_approve_action(&admin2, &proposal_id),
+        Err(Ok(crate::NavinError::ProposalCancelled))
+    );
+    assert_eq!(
+        client.try_execute_proposal(&proposal_id),
+        Err(Ok(crate::NavinError::ProposalCancelled))
+    );
+    assert_eq!(
+        client.try_cancel_proposal(&admin1, &proposal_id),
+        Err(Ok(crate::NavinError::ProposalCancelled))
+    );
+}
+
+#[test]
+fn test_cancelled_proposal_cannot_be_executed_even_at_threshold() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+    // Threshold 1 means proposer alone already satisfies the approval count.
+    client.init_multisig(&admin, &admins, &1);
+
+    let new_admin = Address::generate(&env);
+    let proposal_id = client.propose_action(&admin1, &crate::AdminAction::TransferAdmin(new_admin));
+
+    client.cancel_proposal(&admin1, &proposal_id);
+
+    assert_eq!(
+        client.try_execute_proposal(&proposal_id),
+        Err(Ok(crate::NavinError::ProposalCancelled))
+    );
+    assert_eq!(client.get_admin(), admin);
+}
+
+#[test]
+fn test_hostile_signer_cannot_block_init_multisig_rotation() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let honest = Address::generate(&env);
+    let hostile = Address::generate(&env);
+    let replacement = Address::generate(&env);
+
+    let mut initial_admins = soroban_sdk::Vec::new(&env);
+    initial_admins.push_back(honest.clone());
+    initial_admins.push_back(hostile.clone());
+    client.init_multisig(&admin, &initial_admins, &2);
+
+    // Hostile signer opens proposals to freeze admin rotation.
+    let p1 = client.propose_action(
+        &hostile,
+        &crate::AdminAction::TransferAdmin(hostile.clone()),
+    );
+    let p2 = client.propose_action(
+        &hostile,
+        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
+    );
+
+    let mut rotated_admins = soroban_sdk::Vec::new(&env);
+    rotated_admins.push_back(honest.clone());
+    rotated_admins.push_back(replacement.clone());
+
+    // Blocked while hostile proposals are still pending.
+    assert_eq!(
+        client.try_init_multisig(&admin, &rotated_admins, &2),
+        Err(Ok(crate::NavinError::MultiSigProposalPending))
+    );
+
+    // Contract admin cancels both hostile proposals and rotates the admin set.
+    client.cancel_proposal(&admin, &p1);
+    assert_eq!(
+        client.try_init_multisig(&admin, &rotated_admins, &2),
+        Err(Ok(crate::NavinError::MultiSigProposalPending))
+    );
+
+    client.cancel_proposal(&admin, &p2);
+    client.init_multisig(&admin, &rotated_admins, &2);
+
+    // Hostile signer is removed and can no longer open proposals.
+    assert_eq!(
+        client.try_propose_action(
+            &hostile,
+            &crate::AdminAction::TransferAdmin(hostile.clone())
+        ),
+        Err(Ok(crate::NavinError::NotAnAdmin))
+    );
+}
+
+#[test]
+fn test_threshold_of_signers_can_cancel_another_signers_proposal() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let honest1 = Address::generate(&env);
+    let honest2 = Address::generate(&env);
+    let hostile = Address::generate(&env);
+
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(honest1.clone());
+    admins.push_back(honest2.clone());
+    admins.push_back(hostile.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let proposal_id = client.propose_action(
+        &hostile,
+        &crate::AdminAction::TransferAdmin(hostile.clone()),
+    );
+
+    // First honest signer votes to cancel — below threshold (2), still pending.
+    client.cancel_proposal(&honest1, &proposal_id);
+    assert!(!client.is_proposal_cancelled(&proposal_id));
+
+    // Same signer cannot vote to cancel twice.
+    assert_eq!(
+        client.try_cancel_proposal(&honest1, &proposal_id),
+        Err(Ok(crate::NavinError::AlreadyApproved))
+    );
+
+    // Rotation still blocked until threshold is reached.
+    let mut rotated = soroban_sdk::Vec::new(&env);
+    rotated.push_back(honest1.clone());
+    rotated.push_back(honest2.clone());
+    assert_eq!(
+        client.try_init_multisig(&admin, &rotated, &2),
+        Err(Ok(crate::NavinError::MultiSigProposalPending))
+    );
+
+    // Second honest signer meets threshold — proposal is now cancelled.
+    client.cancel_proposal(&honest2, &proposal_id);
+    assert!(client.is_proposal_cancelled(&proposal_id));
+
+    // Admin-set rotation now succeeds removing the hostile signer.
+    client.init_multisig(&admin, &rotated, &2);
+}
+
+#[test]
+fn test_cancel_proposal_error_cases() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let outsider = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    // Unknown proposal ID.
+    assert_eq!(
+        client.try_cancel_proposal(&admin1, &999),
+        Err(Ok(crate::NavinError::ProposalNotFound))
+    );
+
+    // Outsider cannot cancel.
+    let p_unauth = client.propose_action(
+        &admin1,
+        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
+    );
+    assert_eq!(
+        client.try_cancel_proposal(&outsider, &p_unauth),
+        Err(Ok(crate::NavinError::Unauthorized))
+    );
+
+    // Executed proposal cannot be cancelled.
+    client.approve_action(&admin2, &p_unauth);
+    assert_eq!(
+        client.try_cancel_proposal(&admin1, &p_unauth),
+        Err(Ok(crate::NavinError::ProposalAlreadyExecuted))
+    );
+
+    // Expired proposal cannot be cancelled.
+    let p_expired = client.propose_action(
+        &admin1,
+        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
+    );
+    super::test_utils::advance_past_multisig_expiry(&env);
+    assert_eq!(
+        client.try_cancel_proposal(&admin1, &p_expired),
+        Err(Ok(crate::NavinError::ProposalExpired))
+    );
+}
+
+#[test]
+fn test_pre_upgrade_stored_proposal_decodes_and_cancels_cleanly() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    // Simulate a proposal persisted before upgrade: DataKey::Proposal(1) exists
+    // with no ProposalKey entries in storage.
+    let now = env.ledger().timestamp();
+    let legacy_proposal = crate::types::Proposal {
+        id: 1,
+        proposer: admin1.clone(),
+        action: crate::AdminAction::TransferAdmin(Address::generate(&env)),
+        approvals: soroban_sdk::vec![&env, admin1.clone()],
+        created_at: now,
+        expires_at: now + 86_400,
+        executed: false,
+    };
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&crate::DataKey::Proposal(1), &legacy_proposal);
+        env.storage()
+            .instance()
+            .set(&crate::DataKey::ProposalCounter, &1u64);
+    });
+
+    // Stored proposal decodes intact and defaults to not cancelled.
+    let loaded = client.get_proposal(&1);
+    assert_eq!(loaded, legacy_proposal);
+    assert!(!client.is_proposal_cancelled(&1));
+
+    // Still blocks init_multisig until cancelled.
+    assert_eq!(
+        client.try_init_multisig(&admin, &admins, &2),
+        Err(Ok(crate::NavinError::MultiSigProposalPending))
+    );
+
+    // Cancelling it succeeds and unblocks init_multisig.
+    client.cancel_proposal(&admin1, &1);
+    assert!(client.is_proposal_cancelled(&1));
+    client.init_multisig(&admin, &admins, &2);
+}
+
 // Deadline Tests
 
 // Notification Event Tests

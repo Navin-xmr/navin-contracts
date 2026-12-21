@@ -1313,6 +1313,19 @@ from the token contract's allowance-approval event below.
 | 4 | `event_counter` | `u32` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
+### `proposal_cancelled`
+
+**Topic tuple:** `(Symbol("proposal_cancelled"),)`
+**Emitted by:** `cancel_proposal`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `proposal_id` | `u64` | Cancelled proposal |
+| 2 | `cancelled_by` | `Address` | Address whose call completed the cancellation |
+| 3 | `schema_version` | `u32` | Event schema version (`2`) |
+| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
 ---
 
 ## Lifecycle Sequence Diagram

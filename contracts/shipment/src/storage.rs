@@ -1523,6 +1523,66 @@ pub fn extend_proposal_ttl(env: &Env, proposal_id: u64, expires_at: u64) {
             .persistent()
             .extend_ttl(&digest_key, extend_to, extend_to);
     }
+
+    let cancelled_key = ProposalKey::ProposalCancelled(proposal_id);
+    if env.storage().persistent().has(&cancelled_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancelled_key, extend_to, extend_to);
+    }
+
+    let cancel_approvals_key = ProposalKey::CancelApprovals(proposal_id);
+    if env.storage().persistent().has(&cancel_approvals_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancel_approvals_key, extend_to, extend_to);
+    }
+}
+
+/// Check whether a proposal has been cancelled.
+///
+/// Stored separately from [`crate::types::Proposal`] so proposals persisted
+/// before an upgrade decode unchanged and default to `false`.
+pub fn is_proposal_cancelled(env: &Env, proposal_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::ProposalCancelled(proposal_id))
+        .unwrap_or(false)
+}
+
+/// Mark a proposal as cancelled and keep the flag alive at least as long as
+/// the proposal itself.
+pub fn set_proposal_cancelled(env: &Env, proposal_id: u64, expires_at: u64) {
+    let key = ProposalKey::ProposalCancelled(proposal_id);
+    env.storage().persistent().set(&key, &true);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
+}
+
+/// Retrieve the multi-sig signers who have voted to cancel a proposal.
+pub fn get_proposal_cancel_approvals(env: &Env, proposal_id: u64) -> Vec<Address> {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::CancelApprovals(proposal_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Persist the list of multi-sig signers who have voted to cancel a proposal
+/// and extend its TTL to outlive the proposal.
+pub fn set_proposal_cancel_approvals(
+    env: &Env,
+    proposal_id: u64,
+    approvals: &Vec<Address>,
+    expires_at: u64,
+) {
+    let key = ProposalKey::CancelApprovals(proposal_id);
+    env.storage().persistent().set(&key, approvals);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
 }
 
 /// Check if an address is in the admin list.
@@ -2162,6 +2222,24 @@ pub fn get_latest_settlement(env: &Env, shipment_id: u64) -> Option<u64> {
     env.storage()
         .persistent()
         .get(&SettlementKey::Latest(shipment_id))
+}
+
+/// Get all settlement IDs recorded for a shipment, oldest first.
+///
+/// Returns an empty `Vec` when no settlements have been recorded for the
+/// shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `Vec<u64>` - Ordered list of settlement IDs associated with the shipment.
+pub fn get_shipment_settlement_ids(env: &Env, shipment_id: u64) -> Vec<u64> {
+    env.storage()
+        .persistent()
+        .get(&SettlementKey::Ids(shipment_id))
+        .unwrap_or_else(|| Vec::new(env))
 }
 
 /// Get the active settlement ID for a shipment.
