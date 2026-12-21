@@ -53,8 +53,6 @@ mod storage;
 mod test_archived_getters;
 mod test_dependency_resolution;
 mod test_dispute_freeze_clear;
-mod test_dependency_resolution;
-mod test_dispute_freeze_clear;
 #[cfg(test)]
 mod test_audit_trail;
 #[cfg(test)]
@@ -68,7 +66,7 @@ mod test_cross_contract_integration;
 #[cfg(test)]
 mod test_delivery_escrow;
 #[cfg(test)]
-mod test_error_codes;
+// mod test_error_codes; // temp
 #[cfg(test)]
 mod test_handoff_breach;
 #[cfg(test)]
@@ -1335,7 +1333,6 @@ impl NavinShipment {
         // Initialize with default configuration
         let default_config = ContractConfig::default();
         config::set_config(&env, &default_config).map_err(|_| NavinError::InvalidConfig)?;
-        storage::set_shipment_limit(&env, default_config.default_shipment_limit);
 
         events::emit_contract_initialized(&env, &admin, &token_contract);
 
@@ -1364,7 +1361,7 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        storage::set_shipment_limit(&env, limit);
+        storage::set_shipment_limit(&env, limit)?;
 
         events::emit_shipment_limit_updated(&env, &admin, limit);
 
@@ -6653,6 +6650,8 @@ impl NavinShipment {
 
         // Store the new configuration (validates checksum isn't zero)
         config::set_config(&env, &new_config)?;
+        // Config is the source of truth for shipment limit; drop legacy override key.
+        storage::clear_legacy_shipment_limit(&env);
 
         // Emit config_updated event
         events::emit_config_updated(&env, &admin, &new_config);

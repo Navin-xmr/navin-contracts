@@ -1690,39 +1690,30 @@ pub fn decrement_status_count(env: &Env, status: &ShipmentStatus) {
 
 // ============= Shipment Limit Storage Functions =============
 
-/// Get the configurable limit on active shipments per company from instance storage.
-///
-/// # Arguments
-/// * `env` - The execution environment.
-///
-/// # Returns
-/// * `u32` - The maximum active shipments per company. Defaults to 100.
-///
-/// # Examples
-/// ```rust
-/// // let limit = storage::get_shipment_limit(&env);
-/// ```
+/// Get the configurable limit on active shipments per company.
+/// Prefers the legacy `ShipmentLimit` key for older deployments until it is
+/// migrated; otherwise reads the config field (single source of truth).
 pub fn get_shipment_limit(env: &Env) -> u32 {
-    env.storage()
-        .instance()
-        .get(&DataKey::ShipmentLimit)
-        .unwrap_or(100)
+    if let Some(limit) = env.storage().instance().get(&DataKey::ShipmentLimit) {
+        return limit;
+    }
+    crate::config::get_config(env).default_shipment_limit
 }
 
-/// Set the configurable limit on active shipments in instance storage.
-///
-/// # Arguments
-/// * `env` - The execution environment.
-/// * `limit` - The maximum number of active shipments allowed per company.
-///
-/// # Examples
-/// ```rust
-/// // storage::set_shipment_limit(&env, 200);
-/// ```
-pub fn set_shipment_limit(env: &Env, limit: u32) {
-    env.storage()
-        .instance()
-        .set(&DataKey::ShipmentLimit, &limit);
+/// Set the configurable limit on active shipments by updating config.
+/// Removes the legacy `ShipmentLimit` key so config remains the source of truth.
+pub fn set_shipment_limit(env: &Env, limit: u32) -> Result<(), NavinError> {
+    let mut cfg = crate::config::get_config(env);
+    cfg.default_shipment_limit = limit;
+    crate::config::validate_config(&cfg).map_err(|_| NavinError::InvalidConfig)?;
+    crate::config::set_config(env, &cfg)?;
+    env.storage().instance().remove(&DataKey::ShipmentLimit);
+    Ok(())
+}
+
+/// Remove legacy shipment-limit key so config.default_shipment_limit is authoritative.
+pub fn clear_legacy_shipment_limit(env: &Env) {
+    env.storage().instance().remove(&DataKey::ShipmentLimit);
 }
 
 /// Get the company-specific shipment limit override, if set.
