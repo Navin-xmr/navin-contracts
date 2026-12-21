@@ -1294,4 +1294,50 @@ mod tests {
             Ok(5)
         );
     }
+
+    #[test]
+    fn idempotency_window_honors_timestamp_boundary() {
+        let (env, client, _admin, company, carrier, _token) = setup();
+        let hash = make_hash(&env, 77);
+        let deadline = future_deadline(&env);
+
+        let id = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &hash,
+            &Vec::new(&env),
+            &deadline,
+        );
+
+        // Just before window end (default 300s): duplicate must be rejected.
+        env.ledger().with_mut(|l| {
+            l.timestamp += 299;
+            l.sequence += 60;
+        });
+        let dup = client.try_create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &hash,
+            &Vec::new(&env),
+            &(env.ledger().timestamp() + 7200),
+        );
+        assert_eq!(dup, Err(Ok(NavinError::DuplicateAction)));
+
+        // Just after window end: same action is accepted (creates a new shipment).
+        env.ledger().with_mut(|l| {
+            l.timestamp += 2; // total +301s from creation
+            l.sequence += 1;
+        });
+        let id2 = client.create_shipment(
+            &company,
+            &Address::generate(&env),
+            &carrier,
+            &hash,
+            &Vec::new(&env),
+            &(env.ledger().timestamp() + 7200),
+        );
+        assert!(id2 > id);
+    }
 }
