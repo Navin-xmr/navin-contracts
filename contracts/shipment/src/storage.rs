@@ -1218,6 +1218,20 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
         }
     }
 
+    // Extend dispute evidence entries so they live at least as long as the
+    // shipment. Evidence is consulted during disputes and by admins/guardians.
+    let evidence_count_key = DisputeKey::EvidenceCount(shipment_id);
+    if persistent.has(&evidence_count_key) {
+        persistent.extend_ttl(&evidence_count_key, threshold, extend_to);
+    }
+    let evidence_count: u32 = persistent.get(&evidence_count_key).unwrap_or(0);
+    for i in 0..evidence_count {
+        let key = DisputeKey::Evidence(shipment_id, i);
+        if persistent.has(&key) {
+            persistent.extend_ttl(&key, threshold, extend_to);
+        }
+    }
+
     // Keep the per-visit status-hash log alive as long as the shipment is;
     // verified hashes must not expire under a live shipment.
     extend_status_hash_ttl(env, shipment_id, threshold, extend_to);
@@ -2957,9 +2971,26 @@ pub fn append_evidence(
 
     // Store the evidence hash at the next index.
     let index = total_count;
+    let evidence_key = DisputeKey::Evidence(shipment_id, index);
     env.storage()
         .persistent()
-        .set(&DisputeKey::Evidence(shipment_id, index), evidence_hash);
+        .set(&evidence_key, evidence_hash);
+    if env.storage().persistent().has(&evidence_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&evidence_key, threshold, extend_to);
+    }
+
+    // Refresh earlier evidence entries so appending new evidence keeps the
+    // full dispute record alive (regression of #1207).
+    for i in 0..index {
+        let key = DisputeKey::Evidence(shipment_id, i);
+        if env.storage().persistent().has(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, threshold, extend_to);
+        }
+    }
 
     index
 }
