@@ -40,6 +40,8 @@ pub enum DataKey {
     UserRole(Address, Role),
     /// Role suspension status — (address, role) -> bool.
     RoleSuspended(Address, Role),
+    /// Carrier suspension source — (admin, carrier) -> bool, true if admin imposed.
+    CarrierSuspendedBy(Address, Address),
     /// Escrow balance for a shipment.
     Escrow(u64),
     /// Hash of proof-of-delivery data for a shipment.
@@ -232,6 +234,8 @@ pub enum DeliveryProofKey {
     /// Every partial-delivery confirmation hash for one shipment, oldest first.
     /// Index `i` is the `i`-th `confirm_partial_delivery` call.
     PartialLog(u64),
+    /// Cumulative percentage confirmed via `confirm_partial_delivery` slices (0..=100).
+    PartialPercent(u64),
 }
 
 /// Persistent key for checkpoint-backed milestone releases.
@@ -239,6 +243,19 @@ pub enum DeliveryProofKey {
 pub enum MilestoneKey {
     /// Whether a shipment's named checkpoint was recorded.
     CheckpointRecorded(u64, Symbol),
+}
+
+/// Storage keys for multi-sig proposal cancellation state (issue #1365).
+///
+/// Kept separate from [`DataKey`] (which is at the `#[contracttype]` case limit)
+/// and stored outside [`Proposal`] so proposals persisted before an upgrade
+/// continue to decode without breaking storage compatibility.
+#[contracttype(export = false)]
+pub enum ProposalKey {
+    /// Whether a proposal has been cancelled (`proposal_id -> bool`).
+    ProposalCancelled(u64),
+    /// Multi-sig admins who have voted to cancel a proposal (`proposal_id -> Vec<Address>`).
+    CancelApprovals(u64),
 }
 
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).

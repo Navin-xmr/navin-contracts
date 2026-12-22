@@ -101,6 +101,10 @@ pub const ADMIN_PROPOSED: &str = "admin_proposed";
 /// Emitted when the administrator role transfer is accepted.
 pub const ADMIN_TRANSFERRED: &str = "admin_transferred";
 
+/// Emitted when a pending administrator role transfer is cancelled by the
+/// current admin before it is accepted.
+pub const ADMIN_TRANSFER_CANCELLED: &str = "admin_transfer_cancelled";
+
 /// Emitted when the contract WASM is upgraded.
 pub const CONTRACT_UPGRADED: &str = "contract_upgraded";
 
@@ -160,6 +164,9 @@ pub const PROPOSAL_APPROVED: &str = "approve";
 /// Emitted when a multisig proposal is executed.
 pub const PROPOSAL_EXECUTED: &str = "executed";
 
+/// Emitted when a multisig proposal is cancelled.
+pub const PROPOSAL_CANCELLED: &str = "proposal_cancelled";
+
 // ── Audit trail ───────────────────────────────────────────────────────────────
 
 /// Emitted when an audit-log entry records a role assignment.
@@ -199,6 +206,12 @@ pub const AUDIT_CARRIER_REACTIVATED: &str = "audit_carrier_reactivated";
 
 /// Emitted when a shipment is handed off to a new carrier.
 pub const CARRIER_HANDOFF: &str = "carrier_handoff";
+
+// ── Shipment dependencies ─────────────────────────────────────────────────────
+
+/// Emitted when a company chains a shipment behind a prerequisite via
+/// `add_shipment_dependency`.
+pub const SHIPMENT_DEPENDENCY_ADDED: &str = "shipment_dependency_added";
 
 // ── Notifications ─────────────────────────────────────────────────────────────
 
@@ -323,6 +336,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     CARRIER_MILESTONE_RATE,
     ADMIN_PROPOSED,
     ADMIN_TRANSFERRED,
+    ADMIN_TRANSFER_CANCELLED,
     CONTRACT_UPGRADED,
     MIGRATION_REPORTED,
     CONTRACT_PAUSED,
@@ -341,6 +355,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     MULTISIG_INITIALIZED,
     PROPOSAL_APPROVED,
     PROPOSAL_EXECUTED,
+    PROPOSAL_CANCELLED,
     AUDIT_ROLE_ASSIGNED,
     AUDIT_ROLE_REVOKED,
     AUDIT_ROLE_SUSPENDED,
@@ -353,6 +368,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     AUDIT_CARRIER_SUSPENDED,
     AUDIT_CARRIER_REACTIVATED,
     CARRIER_HANDOFF,
+    SHIPMENT_DEPENDENCY_ADDED,
     NOTIFICATION,
     EVIDENCE_ADDED,
     ESCROW_FROZEN,
@@ -395,6 +411,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (CARRIER_LATE_DELIVERY, HASH_DOMAIN_CARRIER),
     (CARRIER_ON_TIME_DELIVERY, HASH_DOMAIN_CARRIER),
     (CARRIER_HANDOFF, HASH_DOMAIN_CARRIER),
+    (SHIPMENT_DEPENDENCY_ADDED, HASH_DOMAIN_SHIPMENT),
     (CARRIER_HANDOFF_COMPLETED, HASH_DOMAIN_CARRIER),
     (CARRIER_MILESTONE_RATE, HASH_DOMAIN_CARRIER),
     (CARRIER_SUSPENDED, HASH_DOMAIN_CARRIER),
@@ -402,6 +419,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     // Admin / governance
     (ADMIN_PROPOSED, HASH_DOMAIN_ADMIN),
     (ADMIN_TRANSFERRED, HASH_DOMAIN_ADMIN),
+    (ADMIN_TRANSFER_CANCELLED, HASH_DOMAIN_ADMIN),
     (CONTRACT_UPGRADED, HASH_DOMAIN_ADMIN),
     (MIGRATION_REPORTED, HASH_DOMAIN_ADMIN),
     (CONTRACT_PAUSED, HASH_DOMAIN_ADMIN),
@@ -539,6 +557,7 @@ mod tests {
             "ms_init",
             "approve",
             "executed",
+            "proposal_cancelled",
             "audit_role_assigned",
             "audit_role_revoked",
             "audit_role_suspended",

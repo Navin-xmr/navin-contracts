@@ -38,6 +38,7 @@ make generate-schema-shipment
 ```
 
 This will:
+
 1. Build the contracts (`stellar contract build`)
 2. Run `stellar contract info interface --wasm target/wasm32-unknown-unknown/release/shipment.wasm --output json-formatted`
 3. Write the output to `docs/contract-schema.shipment.json`
@@ -49,20 +50,20 @@ Commit the updated `docs/contract-schema.shipment.json` alongside your contract 
 The schema JSON is an array of contract spec entries (functions, types, errors). Parse it to dynamically build decoders or validate call shapes:
 
 ```typescript
-import schema from '../docs/contract-schema.shipment.json';
-import { xdr, Contract } from '@stellar/stellar-sdk';
+import schema from "../docs/contract-schema.shipment.json";
+import { xdr, Contract } from "@stellar/stellar-sdk";
 
 // Find a function entry
 const fnEntry = schema.find(
-  (e: any) => e.function_v0?.name === 'create_shipment'
+  (e: any) => e.function_v0?.name === "create_shipment",
 );
 
 // Use stellar-sdk's ContractSpec to decode return values
 const spec = new Contract.Spec(
-  schema.map((e: any) => xdr.ScSpecEntry.fromJSON(e))
+  schema.map((e: any) => xdr.ScSpecEntry.fromJSON(e)),
 );
 
-const decoded = spec.funcReturnType('get_shipment');
+const decoded = spec.funcReturnType("get_shipment");
 ```
 
 Alternatively, use `stellar contract bindings typescript` to auto-generate a fully typed TypeScript client directly from the schema:
@@ -79,7 +80,7 @@ Import the generated TypeScript client or load the schema JSON at build time to 
 
 ```typescript
 // With generated bindings
-import { Client as ShipmentClient } from './generated/shipment-client';
+import { Client as ShipmentClient } from "./generated/shipment-client";
 
 const client = new ShipmentClient({
   contractId: SHIPMENT_CONTRACT_ID,
@@ -154,38 +155,34 @@ Create a configuration file for network settings:
 
 ```typescript
 // src/config/stellar.config.ts
-```
-
 export interface StellarConfig {
-networkPassphrase: string;
-rpcUrl: string;
-horizonUrl: string;
-contractId: string;
-sourceSecretKey: string;
+  networkPassphrase: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  contractId: string;
+  sourceSecretKey: string;
 }
 
 export const testnetConfig: StellarConfig = {
-networkPassphrase: 'Test SDF Network ; September 2015',
-rpcUrl: 'https://soroban-testnet.stellar.org:443',
-horizonUrl: 'https://horizon-testnet.stellar.org',
-contractId: process.env.SHIPMENT_CONTRACT_ID!,
-sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
+  networkPassphrase: "Test SDF Network ; September 2015",
+  rpcUrl: "https://soroban-testnet.stellar.org:443",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  contractId: process.env.SHIPMENT_CONTRACT_ID!,
+  sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
 };
 
 export const mainnetConfig: StellarConfig = {
-networkPassphrase: 'Public Global Stellar Network ; September 2015',
-rpcUrl: 'https://soroban-rpc.stellar.org:443',
-horizonUrl: 'https://horizon.stellar.org',
-contractId: process.env.SHIPMENT_CONTRACT_ID!,
-sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
+  networkPassphrase: "Public Global Stellar Network ; September 2015",
+  rpcUrl: "https://soroban-rpc.stellar.org:443",
+  horizonUrl: "https://horizon.stellar.org",
+  contractId: process.env.SHIPMENT_CONTRACT_ID!,
+  sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
 };
 
 // Select config based on environment
-export const config = process.env.NODE_ENV === 'production'
-? mainnetConfig
-: testnetConfig;
-
-````
+export const config =
+  process.env.NODE_ENV === "production" ? mainnetConfig : testnetConfig;
+```
 
 ### Initialize Stellar SDK
 
@@ -203,8 +200,10 @@ import {
   xdr,
   scValToNative,
   nativeToScVal,
-} from '@stellar/stellar-sdk';
-import { config } from '../config/stellar.config';
+  FeeBumpTransaction,
+  Transaction,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class StellarService {
   private server: SorobanRpc.Server;
@@ -220,43 +219,151 @@ export class StellarService {
   async getAccount() {
     return await this.server.getAccount(this.sourceKeypair.publicKey());
   }
+
+  /**
+   * Submit a contract invocation: prepare, simulate, sign, send, and poll until terminal state.
+   * Returns the transaction result or throws on failure.
+   * This is the primary path for state-changing operations like create_shipment and update_status.
+   */
+  async submitContractInvocation(
+    tx: Transaction | FeeBumpTransaction,
+    maxPolls: number = 60,
+    pollIntervalMs: number = 1000,
+  ): Promise<SorobanRpc.GetTransactionResponse> {
+    // 1. Simulate the transaction to get resource fees and footprint
+    const sim = await this.server.simulateTransaction(tx);
+
+    if (SorobanRpc.Api.isSimulationError(sim)) {
+      throw new Error(`Simulation failed: ${sim.error}`);
+    }
+
+    if (SorobanRpc.Api.isSimulationSuccess(sim)) {
+      // 2. Build the prepared transaction with footprint and fees
+      const prepared = SorobanRpc.Api.assembleTransaction(tx, sim).build();
+
+      // 3. Sign the prepared transaction
+      prepared.sign(this.sourceKeypair);
+
+      // 4. Send the transaction
+      const response = await this.server.sendTransaction(prepared);
+
+      if (response.errorResultXdr) {
+        throw new Error(`Send failed: ${response.errorResultXdr}`);
+      }
+
+      // 5. Poll until the transaction reaches a terminal state (SUCCESS or FAILED)
+      for (let i = 0; i < maxPolls; i++) {
+        const result = await this.server.getTransaction(response.hash);
+
+        if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+          return result;
+        }
+
+        if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+          throw new Error(`Transaction failed: ${result.resultXdr}`);
+        }
+
+        // Status is NOT_FOUND or PENDING; wait and retry
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      }
+
+      throw new Error(
+        `Transaction did not reach terminal state after ${maxPolls} polls`,
+      );
+    }
+
+    throw new Error("Simulation returned unexpected result type");
+  }
+
+  /**
+   * Simulate a read-only contract call.
+   * Use this for queries like get_shipment, get_shipment_creator, etc.
+   * Returns the decoded result value.
+   */
+  async simulateReadOnly<T = any>(
+    tx: Transaction | FeeBumpTransaction,
+  ): Promise<T> {
+    const sim = await this.server.simulateTransaction(tx);
+
+    if (SorobanRpc.Api.isSimulationError(sim)) {
+      throw new Error(`Read simulation failed: ${sim.error}`);
+    }
+
+    if (SorobanRpc.Api.isSimulationSuccess(sim)) {
+      return scValToNative(sim.result!.retval) as T;
+    }
+
+    throw new Error("Read simulation returned unexpected result type");
+  }
 }
-````
+```
 
 ## Contract Invocation
+
+### Understanding ShipmentStatus Enum Encoding
+
+The `ShipmentStatus` is a Soroban contract type enum. When calling a function that expects a `ShipmentStatus`, you must encode it as a Soroban `ScVal` using the discriminant and variant name. For example, the `Created` variant is encoded as:
+
+```typescript
+// ShipmentStatus::Created is encoded as a discriminant-based symbol variant
+nativeToScVal({ tag: "Created" }, { type: "contractEnum" });
+
+// Or using the lower-level xdr approach:
+xdr.ScVal.scvTypeSymbol(xdr.ScSymbol.fromXDR("Created"));
+```
+
+The `stellar-sdk` provides helpers; use `nativeToScVal` with the appropriate type descriptor. For the most recent patterns, see the generated TypeScript bindings or the contract's Rust source.
+
+### Authorization Requirements
+
+When the transaction is signed by the backend's `sourceKeypair` but the contract expects the **sender** (for `create_shipment`) or **carrier** (for `update_status`, `record_milestone`) to authorize the call:
+
+- If the backend key **is** the sender/carrier: the signature is valid; proceed normally.
+- If the backend key **is different** from the sender/carrier: the sender/carrier must have authorized the backend key beforehand, typically via a Stellar `SignerKey` or through Soroban contract logic that trusts the backend. Without prior authorization, the contract rejects the call with error code 3 (`Unauthorized`).
+
+This design keeps control with the shipment participants while allowing backend automation for agreed-upon actions.
 
 ### Example 1: Create a Shipment
 
 ```typescript
 // src/services/shipment.service.ts
-```
-
-import { StellarService } from './stellar.service';
-import { createHash } from 'crypto';
+import { StellarService } from "./stellar.service";
+import { createHash } from "crypto";
+import {
+  Contract,
+  TransactionBuilder,
+  BASE_FEE,
+  Address,
+  nativeToScVal,
+  scValToNative,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class ShipmentService extends StellarService {
-
-/\*\*
-
-- Create a new shipment on-chain
-  \*/
+  /**
+   * Create a new shipment on-chain.
+   * - Hashes the off-chain data to ensure integrity
+   * - Encodes milestones as a vector of [checkpoint, percentage] pairs
+   * - Submits via the shared helper (prepare → simulate → sign → send → poll)
+   * - Caller must be the sender, or the sender must have authorized the backend key
+   */
   async createShipment(shipmentData: {
-  sender: string;
-  receiver: string;
-  carrier: string;
-  offChainData: any;
-  paymentMilestones: Array<{ checkpoint: string; percentage: number }>;
-  deadline: Date;
+    sender: string;
+    receiver: string;
+    carrier: string;
+    offChainData: any;
+    paymentMilestones: Array<{ checkpoint: string; percentage: number }>;
+    deadline: Date;
   }) {
-  try {
-  // 1. Hash the off-chain data
-  const dataHash = this.hashOffChainData(shipmentData.offChainData);
+    try {
+      // 1. Hash the off-chain data
+      const dataHash = this.hashOffChainData(shipmentData.offChainData);
 
       // 2. Prepare contract arguments
-      const milestones = shipmentData.paymentMilestones.map(m => [
-        m.checkpoint,
-        m.percentage
-      ]);
+      const milestones = shipmentData.paymentMilestones.map((m) => ({
+        checkpoint: m.checkpoint,
+        percentage: m.percentage,
+      }));
 
       // 3. Build transaction
       const account = await this.getAccount();
@@ -265,54 +372,57 @@ export class ShipmentService extends StellarService {
         networkPassphrase: config.networkPassphrase,
       })
         .addOperation(
-          this.contract.call(
-            'create_shipment',
+          new Contract(config.contractId).call(
+            "create_shipment",
             Address.fromString(shipmentData.sender),
             Address.fromString(shipmentData.receiver),
             Address.fromString(shipmentData.carrier),
-            nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' }),
-            nativeToScVal(milestones, { type: 'vec' }),
-            nativeToScVal(Math.floor(shipmentData.deadline.getTime() / 1000), { type: 'u64' })
-          )
+            nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+            nativeToScVal(milestones, { type: "vec" }),
+            nativeToScVal(Math.floor(shipmentData.deadline.getTime() / 1000), {
+              type: "u64",
+            }),
+          ),
         )
         .setTimeout(30)
         .build();
 
-      // 4. Sign and submit
-      transaction.sign(this.sourceKeypair);
-      const response = await this.server.sendTransaction(transaction);
+      // 4. Submit: prepare, simulate, sign, send, and poll
+      const result = await this.submitContractInvocation(transaction);
 
-      // 5. Wait for confirmation
-      if (response.status === 'PENDING') {
-        const result = await this.server.getTransaction(response.hash);
-        return {
-          success: true,
-          txHash: response.hash,
-          shipmentId: this.extractShipmentIdFromResult(result),
-          dataHash
-        };
-      }
+      // 5. Extract shipment ID from the result
+      const shipmentId = scValToNative(result.returnValue);
 
-      throw new Error(`Transaction failed: ${response.status}`);
-
-  } catch (error) {
-  console.error('Failed to create shipment:', error);
-  throw error;
-  }
+      return {
+        success: true,
+        txHash: result.hash,
+        shipmentId,
+        dataHash,
+      };
+    } catch (error) {
+      console.error("Failed to create shipment:", error);
+      throw error;
+    }
   }
 
-/\*\*
-
-- Update shipment status
-  \*/
+  /**
+   * Update shipment status.
+   * - Encodes newStatus as a Soroban contract enum variant
+   * - Caller must be the carrier, or the carrier must have authorized the backend key
+   */
   async updateShipmentStatus(
-  caller: string,
-  shipmentId: number,
-  newStatus: string,
-  offChainData: any
+    carrier: string,
+    shipmentId: number,
+    newStatus: string,
+    offChainData: any,
   ) {
-  const dataHash = this.hashOffChainData(offChainData);
+    const dataHash = this.hashOffChainData(offChainData);
 
+    // Encode newStatus as a contract enum variant (e.g., { tag: 'InTransit' })
+    const statusScVal = nativeToScVal(
+      { tag: newStatus },
+      { type: "contractEnum" },
+    );
 
     const account = await this.getAccount();
     const transaction = new TransactionBuilder(account, {
@@ -320,82 +430,78 @@ export class ShipmentService extends StellarService {
       networkPassphrase: config.networkPassphrase,
     })
       .addOperation(
-        this.contract.call(
-          'update_status',
-          Address.fromString(caller),
-          nativeToScVal(shipmentId, { type: 'u64' }),
-          nativeToScVal(newStatus, { type: 'symbol' }),
-          nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' })
-        )
-      )
-      .setTimeout(30)
-      .build();
-
-    transaction.sign(this.sourceKeypair);
-    const response = await this.server.sendTransaction(transaction);
-
-    return {
-      success: response.status === 'SUCCESS',
-      txHash: response.hash,
-      dataHash
-    };
-
-}
-
-/\*\*
-
-- Record milestone for shipment
-  \*/
-  async recordMilestone(
-  carrier: string,
-  shipmentId: number,
-  checkpoint: string,
-  offChainData: any
-  ) {
-  const dataHash = this.hashOffChainData(offChainData);
-
-
-    const account = await this.getAccount();
-    const transaction = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: config.networkPassphrase,
-    })
-      .addOperation(
-        this.contract.call(
-          'record_milestone',
+        new Contract(config.contractId).call(
+          "update_status",
           Address.fromString(carrier),
-          nativeToScVal(shipmentId, { type: 'u64' }),
-          nativeToScVal(checkpoint, { type: 'symbol' }),
-          nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' })
-        )
+          nativeToScVal(shipmentId, { type: "u64" }),
+          statusScVal,
+          nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+        ),
       )
       .setTimeout(30)
       .build();
 
-    transaction.sign(this.sourceKeypair);
-    const response = await this.server.sendTransaction(transaction);
+    // Submit and poll
+    const result = await this.submitContractInvocation(transaction);
 
     return {
-      success: response.status === 'SUCCESS',
-      txHash: response.hash,
-      dataHash
+      success: true,
+      txHash: result.hash,
+      dataHash,
     };
+  }
 
-}
+  /**
+   * Record milestone for shipment.
+   * - Encodes checkpoint as a contract enum variant
+   */
+  async recordMilestone(
+    carrier: string,
+    shipmentId: number,
+    checkpoint: string,
+    offChainData: any,
+  ) {
+    const dataHash = this.hashOffChainData(offChainData);
 
-private hashOffChainData(data: any): string {
-const jsonString = JSON.stringify(data, Object.keys(data).sort());
-return createHash('sha256').update(jsonString).digest('hex');
-}
+    // Encode checkpoint as a contract enum variant (e.g., { tag: 'Pickup' })
+    const checkpointScVal = nativeToScVal(
+      { tag: checkpoint },
+      { type: "contractEnum" },
+    );
 
-private extractShipmentIdFromResult(result: any): number {
-// Extract shipment ID from transaction result
-// Implementation depends on Stellar SDK response format
-return scValToNative(result.returnValue);
-}
-}
+    const account = await this.getAccount();
+    const transaction = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(
+        new Contract(config.contractId).call(
+          "record_milestone",
+          Address.fromString(carrier),
+          nativeToScVal(shipmentId, { type: "u64" }),
+          checkpointScVal,
+          nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+        ),
+      )
+      .setTimeout(30)
+      .build();
 
-````
+    // Submit and poll
+    const result = await this.submitContractInvocation(transaction);
+
+    return {
+      success: true,
+      txHash: result.hash,
+      dataHash,
+    };
+  }
+
+  private hashOffChainData(data: any): string {
+    const jsonString = JSON.stringify(data, Object.keys(data).sort());
+    return createHash("sha256").update(jsonString).digest("hex");
+  }
+}
+```
 
 ## Settlement Proof NFTs
 
@@ -424,7 +530,7 @@ version:
 
 ## Immutable Provenance Queries
 
-Use these read-only methods to render verification views without fetching the full shipment payload.
+Use these read-only methods to render verification views without fetching the full shipment payload. These use **simulation only**; they do not submit transactions.
 
 - `get_shipment_creator(shipment_id: u64) -> Address`: Returns the immutable creator (sender) address captured at shipment creation.
 - `get_shipment_receiver(shipment_id: u64) -> Address`: Returns the immutable receiver address captured at shipment creation.
@@ -454,49 +560,55 @@ import {
   BASE_FEE,
   Address,
   nativeToScVal,
-} from '@stellar/stellar-sdk';
-import { StellarService } from './stellar.service';
-import { config } from '../config/stellar.config';
+} from "@stellar/stellar-sdk";
+import { StellarService } from "./stellar.service";
+import { config } from "../config/stellar.config";
 
 export class ShipmentQueryService extends StellarService {
+  /**
+   * Query the creator of a shipment (read-only).
+   * Uses simulation; does not submit a transaction.
+   */
   async getShipmentCreator(shipmentId: number): Promise<string> {
-    const contract = new Contract(config.contractId);
     const account = await this.getAccount();
     const tx = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: config.networkPassphrase,
     })
       .addOperation(
-        contract.call(
-          'get_shipment_creator',
-          nativeToScVal(shipmentId, { type: 'u64' })
-        )
+        new Contract(config.contractId).call(
+          "get_shipment_creator",
+          nativeToScVal(shipmentId, { type: "u64" }),
+        ),
       )
       .setTimeout(30)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
-    return Address.fromScVal(sim.result!.retval).toString();
+    const result = await this.simulateReadOnly<string>(tx);
+    return result;
   }
 
+  /**
+   * Query the receiver of a shipment (read-only).
+   * Uses simulation; does not submit a transaction.
+   */
   async getShipmentReceiver(shipmentId: number): Promise<string> {
-    const contract = new Contract(config.contractId);
     const account = await this.getAccount();
     const tx = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: config.networkPassphrase,
     })
       .addOperation(
-        contract.call(
-          'get_shipment_receiver',
-          nativeToScVal(shipmentId, { type: 'u64' })
-        )
+        new Contract(config.contractId).call(
+          "get_shipment_receiver",
+          nativeToScVal(shipmentId, { type: "u64" }),
+        ),
       )
       .setTimeout(30)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
-    return Address.fromScVal(sim.result!.retval).toString();
+    const result = await this.simulateReadOnly<string>(tx);
+    return result;
   }
 }
 ```
@@ -507,8 +619,8 @@ export class ShipmentQueryService extends StellarService {
 
 ```typescript
 // src/services/event-listener.service.ts
-import { Server } from '@stellar/stellar-sdk/lib/horizon';
-import { config } from '../config/stellar.config';
+import { Server } from "@stellar/stellar-sdk/lib/horizon";
+import { config } from "../config/stellar.config";
 
 export class EventListenerService {
   private horizonServer: Server;
@@ -520,11 +632,14 @@ export class EventListenerService {
   /**
    * Listen for contract events for a specific shipment
    */
-  async listenForShipmentEvents(shipmentId: number, callback: (event: any) => void) {
+  async listenForShipmentEvents(
+    shipmentId: number,
+    callback: (event: any) => void,
+  ) {
     const eventStream = this.horizonServer
       .effects()
       .forAccount(config.contractId)
-      .cursor('now')
+      .cursor("now")
       .stream({
         onmessage: (effect) => {
           if (this.isShipmentEvent(effect, shipmentId)) {
@@ -532,8 +647,8 @@ export class EventListenerService {
           }
         },
         onerror: (error) => {
-          console.error('Event stream error:', error);
-        }
+          console.error("Event stream error:", error);
+        },
       });
 
     return eventStream;
@@ -546,10 +661,13 @@ export class EventListenerService {
     const eventStream = this.horizonServer
       .effects()
       .forAccount(config.contractId)
-      .cursor('now')
+      .cursor("now")
       .stream({
         onmessage: (effect) => {
-          if (effect.type === 'contract_credited' || effect.type === 'contract_debited') {
+          if (
+            effect.type === "contract_credited" ||
+            effect.type === "contract_debited"
+          ) {
             const event = this.parseContractEvent(effect);
             if (event) {
               callback(event);
@@ -557,8 +675,8 @@ export class EventListenerService {
           }
         },
         onerror: (error) => {
-          console.error('Event stream error:', error);
-        }
+          console.error("Event stream error:", error);
+        },
       });
 
     return eventStream;
@@ -581,15 +699,15 @@ export class EventListenerService {
         shipmentId: eventData.data?.[0],
         timestamp: effect.created_at,
         txHash: effect.transaction_hash,
-        ...eventData.data
+        ...eventData.data,
       };
     } catch (error) {
-      console.error('Failed to parse contract event:', error);
+      console.error("Failed to parse contract event:", error);
       return null;
     }
   }
 }
-````
+```
 
 ### Event Processing Service
 
@@ -721,6 +839,12 @@ export class EventProcessorService {
 import { StellarService } from "./stellar.service";
 import { ShipmentModel } from "../models/shipment.model";
 import { createHash } from "crypto";
+import {
+  TransactionBuilder,
+  BASE_FEE,
+  nativeToScVal,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class VerificationService extends StellarService {
   /**
@@ -792,7 +916,7 @@ export class VerificationService extends StellarService {
         return { valid: false, issues };
       }
 
-      // 2. Get shipment from blockchain
+      // 2. Get shipment from blockchain (read-only via simulation)
       const onChainShipment = await this.getShipmentFromChain(shipmentId);
       if (!onChainShipment) {
         issues.push("Shipment not found on blockchain");
@@ -850,7 +974,7 @@ export class VerificationService extends StellarService {
         networkPassphrase: config.networkPassphrase,
       })
         .addOperation(
-          this.contract.call(
+          new Contract(config.contractId).call(
             "get_shipment",
             nativeToScVal(shipmentId, { type: "u64" }),
           ),
@@ -858,14 +982,7 @@ export class VerificationService extends StellarService {
         .setTimeout(30)
         .build();
 
-      transaction.sign(this.sourceKeypair);
-      const response = await this.server.sendTransaction(transaction);
-
-      if (response.status === "SUCCESS") {
-        return scValToNative(response.returnValue);
-      }
-
-      return null;
+      return await this.simulateReadOnly(transaction);
     } catch (error) {
       console.error("Failed to get shipment from chain:", error);
       return null;
@@ -901,10 +1018,12 @@ export class VerificationService extends StellarService {
 import { Router } from "express";
 import { ShipmentService } from "../services/shipment.service";
 import { VerificationService } from "../services/verification.service";
+import { ShipmentQueryService } from "../services/shipment-query.service";
 
 const router = Router();
 const shipmentService = new ShipmentService();
 const verificationService = new VerificationService();
+const queryService = new ShipmentQueryService();
 
 // Create shipment
 router.post("/shipments", async (req, res) => {
@@ -945,16 +1064,56 @@ router.post("/shipments", async (req, res) => {
 router.put("/shipments/:id/status", async (req, res) => {
   try {
     const { id } = req.params;
-    const { caller, newStatus, updateData } = req.body;
+    const { carrier, newStatus, updateData } = req.body;
 
     const result = await shipmentService.updateShipmentStatus(
-      caller,
+      carrier,
       parseInt(id),
       newStatus,
       updateData,
     );
 
     res.json(result);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
+// Record milestone
+router.post("/shipments/:id/milestone", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { carrier, checkpoint, milestoneData } = req.body;
+
+    const result = await shipmentService.recordMilestone(
+      carrier,
+      parseInt(id),
+      checkpoint,
+      milestoneData,
+    );
+
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
+// Get shipment creator (read-only)
+router.get("/shipments/:id/creator", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const creator = await queryService.getShipmentCreator(parseInt(id));
+
+    res.json({
+      success: true,
+      creator,
+    });
   } catch (error) {
     res.status(500).json({
       success: false,
@@ -1052,13 +1211,27 @@ MONGODB_URI=mongodb://localhost:27017/navin
 
 ## Best Practices
 
-1. **Error Handling**: Always wrap Stellar operations in try-catch blocks
-2. **Rate Limiting**: Implement rate limiting for contract calls to avoid hitting network limits
-3. **Data Validation**: Validate all input data before creating hashes or submitting transactions
-4. **Event Deduplication**: Handle duplicate events that may occur during network issues
-5. **Transaction Fees**: Monitor and adjust transaction fees based on network conditions
-6. **Security**: Never expose private keys in client-side code or logs
+1. **Always use the submit helper**: Never call `sendTransaction` without first simulating and polling for a terminal state. Use `submitContractInvocation` for all state-changing operations.
 
+2. **Simulate before sending**: The `submitContractInvocation` helper handles this automatically, but if building custom transactions, always call `simulateTransaction` first to get resource fees and footprints.
+
+3. **Poll until terminal**: After `sendTransaction`, poll `getTransaction` until you see status `SUCCESS` or `FAILED`. Never treat the initial `sendTransaction` response as final.
+
+4. **Use simulation for reads**: For read-only queries, use `simulateReadOnly` and the `ShipmentQueryService`. Do not submit read operations as transactions.
+
+5. **Encode enum variants correctly**: When passing contract enum types (ShipmentStatus, Address variants), use `nativeToScVal` with the `contractEnum` type descriptor or the generated TypeScript bindings.
+
+6. **Error Handling**: Always wrap Stellar operations in try-catch blocks.
+
+7. **Rate Limiting**: Implement rate limiting for contract calls to avoid hitting network limits.
+
+8. **Data Validation**: Validate all input data before creating hashes or submitting transactions.
+
+9. **Event Deduplication**: Handle duplicate events that may occur during network issues.
+
+10. **Transaction Fees**: Monitor and adjust transaction fees based on network conditions.
+
+11. **Security**: Never expose private keys in client-side code or logs.
 
 ## Error Code Mapping
 
@@ -1067,96 +1240,195 @@ Every contract invocation that fails returns a Soroban `ContractError` whose num
 
 ### Categories
 
-| Category | Meaning |
-|---|---|
-| `InvalidInput` | Caller supplied bad data; fix the request before resubmitting. |
-| `Unauthorized` | Missing role or signature; check auth setup. |
-| `NotFound` | Referenced resource does not exist. |
-| `InvalidState` | Operation not allowed in the current shipment state. |
-| `LimitExceeded` | A resource cap or rate limit was hit. |
-| `Transient` | Infrastructure or arithmetic failure; may resolve on retry. |
-| `Configuration` | Contract initialisation or config problem. |
+| Category        | Meaning                                                        |
+| --------------- | -------------------------------------------------------------- |
+| `InvalidInput`  | Caller supplied bad data; fix the request before resubmitting. |
+| `Unauthorized`  | Missing role or signature; check auth setup.                   |
+| `NotFound`      | Referenced resource does not exist.                            |
+| `InvalidState`  | Operation not allowed in the current shipment state.           |
+| `LimitExceeded` | A resource cap or rate limit was hit.                          |
+| `Transient`     | Infrastructure or arithmetic failure; may resolve on retry.    |
+| `Configuration` | Contract initialisation or config problem.                     |
 
 ### Retry Guidance
 
-| Guidance | Action |
-|---|---|
-| `NoRetry` | Do not retry; the request must be corrected first. |
-| `RetryAfterDelay` | Retry after a short back-off (transient / rate-limit). |
-| `RetryAfterStateChange` | Retry only after the relevant on-chain state changes. |
+| Guidance                | Action                                                 |
+| ----------------------- | ------------------------------------------------------ |
+| `NoRetry`               | Do not retry; the request must be corrected first.     |
+| `RetryAfterDelay`       | Retry after a short back-off (transient / rate-limit). |
+| `RetryAfterStateChange` | Retry only after the relevant on-chain state changes.  |
 
 ### Quick Reference Table
 
-| Code | Variant | Category | Retry |
-|---|---|---|---|
-| 1 | `AlreadyInitialized` | Configuration | NoRetry |
-| 2 | `NotInitialized` | Configuration | NoRetry |
-| 3 | `Unauthorized` | Unauthorized | NoRetry |
-| 4 | `ShipmentNotFound` | NotFound | NoRetry |
-| 5 | `InvalidStatus` | InvalidState | RetryAfterStateChange |
-| 6 | `InvalidHash` | InvalidInput | NoRetry |
-| 7 | `EscrowLocked` | InvalidState | RetryAfterStateChange |
-| 8 | `InsufficientFunds` | InvalidInput | NoRetry |
-| 9 | `ShipmentAlreadyCompleted` | InvalidState | NoRetry |
-| 10 | `InvalidTimestamp` | InvalidInput | NoRetry |
-| 11 | `CounterOverflow` | Transient | NoRetry |
-| 14 | `InvalidAmount` | InvalidInput | NoRetry |
-| 15 | `EscrowAlreadyDeposited` | InvalidState | NoRetry |
-| 16 | `BatchTooLarge` | LimitExceeded | NoRetry |
-| 17 | `InvalidShipmentInput` | InvalidInput | NoRetry |
-| 18 | `MilestoneSumInvalid` | InvalidInput | NoRetry |
-| 19 | `MilestoneAlreadyPaid` | InvalidState | NoRetry |
-| 20 | `MetadataLimitExceeded` | LimitExceeded | NoRetry |
-| 21 | `RateLimitExceeded` | LimitExceeded | RetryAfterDelay |
-| 22 | `ProposalNotFound` | NotFound | NoRetry |
-| 23 | `ProposalAlreadyExecuted` | InvalidState | NoRetry |
-| 24 | `ProposalExpired` | InvalidState | NoRetry |
-| 25 | `AlreadyApproved` | InvalidState | NoRetry |
-| 26 | `InsufficientApprovals` | InvalidState | RetryAfterStateChange |
-| 27 | `NotAnAdmin` | Unauthorized | NoRetry |
-| 28 | `InvalidMultiSigConfig` | InvalidInput | NoRetry |
-| 29 | `NotExpired` | InvalidState | RetryAfterStateChange |
-| 30 | `ShipmentLimitReached` | LimitExceeded | RetryAfterStateChange |
-| 31 | `InvalidConfig` | InvalidInput | NoRetry |
-| 32 | `CannotSelfRevoke` | InvalidInput | NoRetry |
-| 33 | `CarrierSuspended` | Unauthorized | RetryAfterStateChange |
-| 34 | `ForceCancelReasonHashMissing` | InvalidInput | NoRetry |
-| 35 | `ArithmeticError` | Transient | NoRetry |
-| 36 | `DisputeReasonHashMissing` | InvalidInput | NoRetry |
-| 37 | `CompanySuspended` | Unauthorized | RetryAfterStateChange |
-| 38 | `ShipmentFinalized` | InvalidState | NoRetry |
-| 39 | `TokenTransferFailed` | Transient | RetryAfterDelay |
-| 40 | `TokenMintFailed` | Transient | RetryAfterDelay |
-| 41 | `DuplicateAction` | InvalidInput | NoRetry |
-| 42 | `ShipmentUnavailable` | InvalidState | RetryAfterStateChange |
-| 43 | `ContractPaused` | InvalidState | RetryAfterStateChange |
-| 44 | `StatusHashNotFound` | NotFound | NoRetry |
-| 45 | `DataHashMismatch` | InvalidInput | NoRetry |
-| 46 | `CircuitBreakerOpen` | Transient | RetryAfterDelay |
-| 47 | `InvalidMigrationEdge` | InvalidInput | NoRetry |
-| 48 | `MilestoneLimitExceeded` | LimitExceeded | NoRetry |
-| 49 | `NoteLimitExceeded` | LimitExceeded | NoRetry |
-| 50 | `EvidenceLimitExceeded` | LimitExceeded | NoRetry |
-| 51 | `BreachLimitExceeded` | LimitExceeded | NoRetry |
-| 52 | `InvalidTokenDecimals` | InvalidInput | NoRetry |
+This table contains all 77 error codes exposed by the shipment contract. Codes marked **(reserved)** are never returned; they are preserved to prevent client misinterpretation if the contract is updated. For the authoritative mapping with descriptions, see [`contracts/shipment/src/error_map.rs`](../contracts/shipment/src/error_map.rs).
+
+| Code | Variant                        | Category      | Retry                 |
+| ---- | ------------------------------ | ------------- | --------------------- |
+| 1    | `AlreadyInitialized`           | Configuration | NoRetry               |
+| 2    | `NotInitialized`               | Configuration | NoRetry               |
+| 3    | `Unauthorized`                 | Unauthorized  | NoRetry               |
+| 4    | `ShipmentNotFound`             | NotFound      | NoRetry               |
+| 5    | `InvalidStatus`                | InvalidState  | RetryAfterStateChange |
+| 6    | `InvalidHash`                  | InvalidInput  | NoRetry               |
+| 7    | `EscrowLocked`                 | InvalidState  | RetryAfterStateChange |
+| 8    | `InsufficientFunds`            | InvalidInput  | NoRetry               |
+| 9    | `ShipmentAlreadyCompleted`     | InvalidState  | NoRetry               |
+| 10   | `InvalidTimestamp`             | InvalidInput  | NoRetry               |
+| 11   | `CounterOverflow`              | Transient     | NoRetry               |
+| 12   | **(reserved)**                 | —             | —                     |
+| 13   | **(reserved)**                 | —             | —                     |
+| 14   | `InvalidAmount`                | InvalidInput  | NoRetry               |
+| 15   | `ReentrancyDetected`           | InvalidState  | RetryAfterDelay       |
+| 16   | `BatchTooLarge`                | LimitExceeded | NoRetry               |
+| 17   | `InvalidShipmentInput`         | InvalidInput  | NoRetry               |
+| 18   | `MilestoneSumInvalid`          | InvalidInput  | NoRetry               |
+| 19   | `MilestoneAlreadyPaid`         | InvalidState  | NoRetry               |
+| 20   | `MetadataLimitExceeded`        | LimitExceeded | NoRetry               |
+| 21   | `RateLimitExceeded`            | LimitExceeded | RetryAfterDelay       |
+| 22   | `ProposalNotFound`             | NotFound      | NoRetry               |
+| 23   | `ProposalAlreadyExecuted`      | InvalidState  | NoRetry               |
+| 24   | `ProposalExpired`              | InvalidState  | NoRetry               |
+| 25   | `AlreadyApproved`              | InvalidState  | NoRetry               |
+| 26   | `InsufficientApprovals`        | InvalidState  | RetryAfterStateChange |
+| 27   | `NotAnAdmin`                   | Unauthorized  | NoRetry               |
+| 28   | `InvalidMultiSigConfig`        | InvalidInput  | NoRetry               |
+| 29   | `NotExpired`                   | InvalidState  | RetryAfterStateChange |
+| 30   | `ShipmentLimitReached`         | LimitExceeded | RetryAfterStateChange |
+| 31   | `InvalidConfig`                | InvalidInput  | NoRetry               |
+| 32   | `CannotSelfRevoke`             | InvalidInput  | NoRetry               |
+| 33   | `CarrierSuspended`             | Unauthorized  | RetryAfterStateChange |
+| 34   | `ForceCancelReasonHashMissing` | InvalidInput  | NoRetry               |
+| 35   | `ArithmeticError`              | Transient     | NoRetry               |
+| 36   | `DisputeReasonHashMissing`     | InvalidInput  | NoRetry               |
+| 37   | `CompanySuspended`             | Unauthorized  | RetryAfterStateChange |
+| 38   | `ShipmentFinalized`            | InvalidState  | NoRetry               |
+| 39   | `TokenTransferFailed`          | Transient     | RetryAfterDelay       |
+| 40   | `TokenMintFailed`              | Transient     | RetryAfterDelay       |
+| 41   | `DuplicateAction`              | InvalidInput  | NoRetry               |
+| 42   | `ShipmentUnavailable`          | InvalidState  | RetryAfterStateChange |
+| 43   | `ContractPaused`               | InvalidState  | RetryAfterStateChange |
+| 44   | `StatusHashNotFound`           | NotFound      | NoRetry               |
+| 45   | `DataHashMismatch`             | InvalidInput  | NoRetry               |
+| 46   | `CircuitBreakerOpen`           | Transient     | RetryAfterDelay       |
+| 47   | `InvalidMigrationEdge`         | InvalidInput  | NoRetry               |
+| 48   | `MilestoneLimitExceeded`       | LimitExceeded | NoRetry               |
+| 49   | `NoteLimitExceeded`            | LimitExceeded | NoRetry               |
+| 50   | `EvidenceLimitExceeded`        | LimitExceeded | NoRetry               |
+| 51   | `BreachLimitExceeded`          | LimitExceeded | NoRetry               |
+| 52   | `InvalidTokenDecimals`         | InvalidInput  | NoRetry               |
+| 53   | `CreationQuotaExceeded`        | LimitExceeded | RetryAfterStateChange |
+| 54   | `DependenciesNotMet`           | InvalidState  | RetryAfterStateChange |
+| 55   | `CircularDependency`           | InvalidInput  | NoRetry               |
+| 56   | `ProposalSaltReused`           | InvalidInput  | NoRetry               |
+| 57   | `InvalidShipmentParticipants`  | InvalidInput  | NoRetry               |
+| 58   | `InvalidShipmentDeadline`      | InvalidInput  | NoRetry               |
+| 59   | `InvalidPaymentMilestones`     | InvalidInput  | NoRetry               |
+| 60   | `DuplicatePaymentMilestone`    | InvalidInput  | NoRetry               |
+| 61   | `InvalidTokenAddress`          | InvalidInput  | NoRetry               |
+| 62   | `InvalidPaymentMilestoneName`  | InvalidInput  | NoRetry               |
+| 63   | `MetadataSymbolCollision`      | InvalidInput  | NoRetry               |
+| 64   | `ExternalIntegrationFailed`    | Transient     | RetryAfterDelay       |
+| 65   | `InvalidSymbol`                | InvalidInput  | NoRetry               |
+| 66   | `NoteNotFound`                 | NotFound      | NoRetry               |
+| 67   | `EvidenceNotFound`             | NotFound      | NoRetry               |
+| 68   | `RoleAlreadyAssigned`          | InvalidInput  | NoRetry               |
+| 69   | `CarrierNotWhitelisted`        | InvalidState  | NoRetry               |
+| 70   | `InvalidAddress`               | InvalidInput  | NoRetry               |
+| 71   | **(reserved)**                 | —             | —                     |
+| 72   | `RoleMismatch`                 | Unauthorized  | NoRetry               |
+| 73   | `InvalidSymbolEncoding`        | InvalidInput  | NoRetry               |
+| 74   | `MultiSigProposalPending`      | InvalidState  | NoRetry               |
+| 75   | `CarrierAlreadyWhitelisted`    | InvalidState  | NoRetry               |
+| 76   | `AuditLogLimitExceeded`        | LimitExceeded | NoRetry               |
+| 77   | `NftMintFailed`                | Transient     | RetryAfterDelay       |
+| 78   | `NftConfigurationFailed`       | InvalidState  | NoRetry               |
+| 79   | `SettlementNotFound`           | NotFound      | NoRetry               |
+| 80   | `ProposalCancelled`            | InvalidState  | NoRetry               |
+
+### On-Chain Error Lookup
+
+The contract exposes a [`get_error_info(code)`](../contracts/shipment/src/error_map.rs) entrypoint that returns the same category and retry guidance as this table. Use it to decode error codes without hard-coding the mapping:
+
+```typescript
+// Call the contract to look up an error code
+const errorInfo = await client.get_error_info({ code: 15 });
+// Returns: { code: 15, category: "InvalidState", retry: "RetryAfterDelay", message: "reentry" }
+```
+
+This ensures your backend and frontend always use the same, authoritative error metadata as the contract.
 
 ### TypeScript Usage
 
 ```typescript
-const ERROR_MAP: Record<number, { category: string; retry: string; message: string }> = {
-  1:  { category: "Configuration",  retry: "NoRetry",               message: "Contract is already initialised; call init only once." },
-  2:  { category: "Configuration",  retry: "NoRetry",               message: "Contract has not been initialised; call init first." },
-  3:  { category: "Unauthorized",   retry: "NoRetry",               message: "Caller does not hold the required role or signature." },
-  4:  { category: "NotFound",       retry: "NoRetry",               message: "Shipment ID does not exist." },
-  5:  { category: "InvalidState",   retry: "RetryAfterStateChange", message: "State transition not allowed from current status." },
-  6:  { category: "InvalidInput",   retry: "NoRetry",               message: "Provided data hash does not match the stored value." },
-  7:  { category: "InvalidState",   retry: "RetryAfterStateChange", message: "Escrow is locked; wait for terminal state." },
-  8:  { category: "InvalidInput",   retry: "NoRetry",               message: "Caller balance too low for escrow deposit." },
-  9:  { category: "InvalidState",   retry: "NoRetry",               message: "Shipment already in a terminal state." },
-  21: { category: "LimitExceeded",  retry: "RetryAfterDelay",       message: "Rate limit hit; retry after the interval elapses." },
-  39: { category: "Transient",      retry: "RetryAfterDelay",       message: "Token transfer failed; retry after verifying token state." },
-  43: { category: "InvalidState",   retry: "RetryAfterStateChange", message: "Contract is paused; wait for operator to resume." },
-  46: { category: "Transient",      retry: "RetryAfterDelay",       message: "Circuit breaker open; token transfers temporarily disabled." },
+const ERROR_MAP: Record<
+  number,
+  { category: string; retry: string; message: string }
+> = {
+  1: {
+    category: "Configuration",
+    retry: "NoRetry",
+    message: "Contract is already initialised; call init only once.",
+  },
+  2: {
+    category: "Configuration",
+    retry: "NoRetry",
+    message: "Contract has not been initialised; call init first.",
+  },
+  3: {
+    category: "Unauthorized",
+    retry: "NoRetry",
+    message: "Caller does not hold the required role or signature.",
+  },
+  4: {
+    category: "NotFound",
+    retry: "NoRetry",
+    message: "Shipment ID does not exist.",
+  },
+  5: {
+    category: "InvalidState",
+    retry: "RetryAfterStateChange",
+    message: "State transition not allowed from current status.",
+  },
+  6: {
+    category: "InvalidInput",
+    retry: "NoRetry",
+    message: "Provided data hash does not match the stored value.",
+  },
+  7: {
+    category: "InvalidState",
+    retry: "RetryAfterStateChange",
+    message: "Escrow is locked; wait for terminal state.",
+  },
+  8: {
+    category: "InvalidInput",
+    retry: "NoRetry",
+    message: "Caller balance too low for escrow deposit.",
+  },
+  9: {
+    category: "InvalidState",
+    retry: "NoRetry",
+    message: "Shipment already in a terminal state.",
+  },
+  21: {
+    category: "LimitExceeded",
+    retry: "RetryAfterDelay",
+    message: "Rate limit hit; retry after the interval elapses.",
+  },
+  39: {
+    category: "Transient",
+    retry: "RetryAfterDelay",
+    message: "Token transfer failed; retry after verifying token state.",
+  },
+  43: {
+    category: "InvalidState",
+    retry: "RetryAfterStateChange",
+    message: "Contract is paused; wait for operator to resume.",
+  },
+  46: {
+    category: "Transient",
+    retry: "RetryAfterDelay",
+    message: "Circuit breaker open; token transfers temporarily disabled.",
+  },
   // … see error_map.rs for the full list
 };
 
@@ -1225,4 +1497,3 @@ describe("Shipment Integration", () => {
   });
 });
 ```
-

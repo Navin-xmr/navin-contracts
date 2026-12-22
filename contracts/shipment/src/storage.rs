@@ -369,20 +369,60 @@ pub fn set_carrier_role(env: &Env, carrier: &Address) {
 
 /// Revoke a role from an address in persistent storage.
 ///
-/// Removes the `UserRole(address, role)` key.
+/// Removes the `UserRole(address, role)` key and clears any role-specific
+/// suspension flags (e.g. `CompanySuspended` for `Role::Company`).
 ///
 /// # Arguments
 /// * `env` - The execution environment.
 /// * `address` - The address whose role is being revoked.
 /// * `role` - The role to revoke.
 ///
+/// # Returns
+/// * `Err(NavinError::RoleMismatch)` if the address does not hold the specified role.
+///
 /// # Examples
 /// ```rust
 /// // storage::revoke_role(&env, &user_addr, &Role::Company);
 /// ```
-pub fn revoke_role(env: &Env, address: &Address, role: &Role) {
+pub fn revoke_role(env: &Env, address: &Address, role: &Role) -> Result<(), NavinError> {
+    // Check that the address holds this role before revoking
+    if !has_role(env, address, role) {
+        return Err(NavinError::RoleMismatch);
+    }
+    // Remove the role from storage
     let key = DataKey::UserRole(address.clone(), role.clone());
     env.storage().persistent().remove(&key);
+    // Clear role-specific suspension flags
+    clear_role_suspension_flags(env, address, role);
+    Ok(())
+}
+
+/// Clear suspension flags associated with a role.
+fn clear_role_suspension_flags(env: &Env, address: &Address, role: &Role) {
+    match role {
+        Role::Company => {
+            // Clear CompanySuspended flag
+            env.storage()
+                .persistent()
+                .remove(&DataKey::CompanySuspended(address.clone()));
+        }
+        Role::Carrier => {
+            // Clear RoleSuspended(carrier, Carrier) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Carrier);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        Role::Guardian => {
+            // Clear RoleSuspended(address, Guardian) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Guardian);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        Role::Operator => {
+            // Clear RoleSuspended(address, Operator) flag
+            let suspend_key = DataKey::RoleSuspended(address.clone(), Role::Operator);
+            env.storage().persistent().remove(&suspend_key);
+        }
+        _ => {}
+    }
 }
 
 /// Suspend a role temporarily. The role is retained but marked as suspended.
@@ -470,19 +510,37 @@ pub fn has_carrier_role(env: &Env, address: &Address) -> bool {
 /// Mark a carrier as suspended.
 ///
 /// Backed by the generic `RoleSuspended(carrier, Carrier)` flag so carriers
-/// have a single suspension mechanism shared with `suspend_role`.
-pub fn suspend_carrier(env: &Env, carrier: &Address) {
-    suspend_role(env, carrier, &Role::Carrier);
+/// have a single suspension mechanism shared with `suspend_role`. Also records
+/// whether the admin or an operator imposed the suspension.
+pub fn suspend_carrier(env: &Env, carrier: &Address, admin: &Address) {
+    // Mark as suspended using a separate key
+    let suspend_key = DataKey::RoleSuspended(carrier.clone(), Role::Carrier);
+    env.storage().persistent().set(&suspend_key, &true);
+    // Record who imposed the suspension
+    let source_key = DataKey::CarrierSuspendedBy(admin.clone(), carrier.clone());
+    env.storage().persistent().set(&source_key, &true);
+    extend_role_suspended_ttl(env, carrier, &Role::Carrier);
 }
 
 /// Remove a carrier suspension (clears `RoleSuspended(carrier, Carrier)`).
 pub fn reactivate_carrier(env: &Env, carrier: &Address) {
-    reactivate_role(env, carrier, &Role::Carrier);
+    // Clear the role suspension flag
+    let suspend_key = DataKey::RoleSuspended(carrier.clone(), Role::Carrier);
+    env.storage().persistent().remove(&suspend_key);
+    // Clear the suspension source record
+    // Note: we keep the source key for authorization checking in reactivate_carrier
 }
 
 /// Returns true when the carrier's `Carrier` role is suspended.
+/// Returns true while any suspension is active (admin or operator imposed).
 pub fn is_carrier_suspended(env: &Env, carrier: &Address) -> bool {
     is_role_suspended(env, carrier, &Role::Carrier)
+}
+
+/// Returns true if the carrier suspension was imposed by the admin.
+pub fn is_carrier_suspended_by_admin(env: &Env, carrier: &Address, admin: &Address) -> bool {
+    let source_key = DataKey::CarrierSuspendedBy(admin.clone(), carrier.clone());
+    env.storage().persistent().has(&source_key)
 }
 
 /// Mark a company as suspended in persistent storage.
@@ -498,6 +556,28 @@ pub fn reactivate_company(env: &Env, company: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::CompanySuspended(company.clone()));
+}
+
+/// Check whether a company is suspended either via the dedicated flag or
+/// via a generic role suspension (e.g. `suspend_role` with `Role::Company`).
+///
+/// Returns `true` if either `CompanySuspended` or `RoleSuspended(address, Company)`
+/// is set.
+pub fn is_company_suspended_v2(env: &Env, company: &Address) -> bool {
+    // Check the dedicated CompanySuspended flag first
+    if env
+        .storage()
+        .persistent()
+        .has(&DataKey::CompanySuspended(company.clone()))
+    {
+        extend_company_suspended_ttl(env, company);
+        return true;
+    }
+    // Check generic role suspension (suspend_role with Role::Company)
+    if is_role_suspended(env, company, &Role::Company) {
+        return true;
+    }
+    false
 }
 
 /// Returns true when the company has an active suspension flag.
@@ -602,32 +682,72 @@ pub fn set_shipment(env: &Env, shipment: &Shipment) {
 }
 
 /// Get the bounded metadata map for a shipment, refreshing its TTL if present.
+///
+/// Reads from the persistent `DataKey::ShipmentMetadata(shipment_id)` key — the
+/// same key used by TTL extension and terminal cleanup — and returns an empty
+/// map when nothing has been stored yet.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `Map<Symbol, Symbol>` - The stored metadata map, or an empty map.
+///
+/// # Examples
+/// ```rust
+/// // let metadata = storage::get_shipment_metadata(&env, 1);
+/// ```
 pub fn get_shipment_metadata(env: &Env, shipment_id: u64) -> Map<Symbol, Symbol> {
     let key = DataKey::ShipmentMetadata(shipment_id);
     if env.storage().persistent().has(&key) {
         let config = crate::config::get_config(env);
-        env.storage().persistent().extend_ttl(
-            &key,
+        let (threshold, extend_to) = clamp_ttl(
+            env,
             config.shipment_ttl_threshold,
             config.shipment_ttl_extension,
         );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, threshold, extend_to);
     }
     env.storage()
         .persistent()
         .get(&key)
-        .unwrap_or(Map::new(env))
+        .unwrap_or_else(|| Map::new(env))
 }
 
 /// Persist the bounded metadata map for a shipment and extend its TTL.
+///
+/// Writes to the persistent `DataKey::ShipmentMetadata(shipment_id)` key so the
+/// entry shares the TTL window and cleanup path of the rest of the shipment's
+/// data. Overwriting an existing entry is always allowed; the metadata limit is
+/// enforced by the entrypoints, not here.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `metadata` - The metadata map to store.
+///
+/// # Returns
+/// No return value.
+///
+/// # Examples
+/// ```rust
+/// // storage::set_shipment_metadata(&env, 1, &metadata);
+/// ```
 pub fn set_shipment_metadata(env: &Env, shipment_id: u64, metadata: &Map<Symbol, Symbol>) {
     let key = DataKey::ShipmentMetadata(shipment_id);
     env.storage().persistent().set(&key, metadata);
     let config = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        &key,
+    let (threshold, extend_to) = clamp_ttl(
+        env,
         config.shipment_ttl_threshold,
         config.shipment_ttl_extension,
     );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
 }
 
 // ============= Archived Shipment (Temporary Storage) =============
@@ -959,6 +1079,23 @@ pub fn append_partial_delivery_proof(
     Ok(index)
 }
 
+/// Read the cumulative percentage confirmed via `confirm_partial_delivery` slices.
+///
+/// Returns `0` when no partial-delivery confirmations have been recorded.
+pub fn get_partial_delivery_percent(env: &Env, shipment_id: u64) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DeliveryProofKey::PartialPercent(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Store the cumulative percentage confirmed via `confirm_partial_delivery` slices.
+pub fn set_partial_delivery_percent(env: &Env, shipment_id: u64, percent: u32) {
+    env.storage()
+        .persistent()
+        .set(&DeliveryProofKey::PartialPercent(shipment_id), &percent);
+}
+
 /// Extend TTL for shipment data
 ///
 /// # Arguments
@@ -1090,6 +1227,17 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
     let partial_proofs_key = DeliveryProofKey::PartialLog(shipment_id);
     if persistent.has(&partial_proofs_key) {
         persistent.extend_ttl(&partial_proofs_key, threshold, extend_to);
+    }
+    let partial_percent_key = DeliveryProofKey::PartialPercent(shipment_id);
+    if persistent.has(&partial_percent_key) {
+        persistent.extend_ttl(&partial_percent_key, threshold, extend_to);
+    }
+
+    // Keep the per-shipment geofence event counter alive while the shipment is
+    // active so the cap does not silently reset mid-lifecycle (#1354).
+    let geofence_count_key = GeofenceKey::GeofenceEventCount(shipment_id);
+    if persistent.has(&geofence_count_key) {
+        persistent.extend_ttl(&geofence_count_key, threshold, extend_to);
     }
 }
 
@@ -1382,6 +1530,66 @@ pub fn extend_proposal_ttl(env: &Env, proposal_id: u64, expires_at: u64) {
             .persistent()
             .extend_ttl(&digest_key, extend_to, extend_to);
     }
+
+    let cancelled_key = ProposalKey::ProposalCancelled(proposal_id);
+    if env.storage().persistent().has(&cancelled_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancelled_key, extend_to, extend_to);
+    }
+
+    let cancel_approvals_key = ProposalKey::CancelApprovals(proposal_id);
+    if env.storage().persistent().has(&cancel_approvals_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancel_approvals_key, extend_to, extend_to);
+    }
+}
+
+/// Check whether a proposal has been cancelled.
+///
+/// Stored separately from [`crate::types::Proposal`] so proposals persisted
+/// before an upgrade decode unchanged and default to `false`.
+pub fn is_proposal_cancelled(env: &Env, proposal_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::ProposalCancelled(proposal_id))
+        .unwrap_or(false)
+}
+
+/// Mark a proposal as cancelled and keep the flag alive at least as long as
+/// the proposal itself.
+pub fn set_proposal_cancelled(env: &Env, proposal_id: u64, expires_at: u64) {
+    let key = ProposalKey::ProposalCancelled(proposal_id);
+    env.storage().persistent().set(&key, &true);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
+}
+
+/// Retrieve the multi-sig signers who have voted to cancel a proposal.
+pub fn get_proposal_cancel_approvals(env: &Env, proposal_id: u64) -> Vec<Address> {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::CancelApprovals(proposal_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Persist the list of multi-sig signers who have voted to cancel a proposal
+/// and extend its TTL to outlive the proposal.
+pub fn set_proposal_cancel_approvals(
+    env: &Env,
+    proposal_id: u64,
+    approvals: &Vec<Address>,
+    expires_at: u64,
+) {
+    let key = ProposalKey::CancelApprovals(proposal_id);
+    env.storage().persistent().set(&key, approvals);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
 }
 
 /// Check if an address is in the admin list.
@@ -1781,6 +1989,43 @@ pub fn increment_breach_event_count(env: &Env, shipment_id: u64) {
     );
 }
 
+/// Get the geofence event count for a shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `u32` - The number of geofence events emitted for this shipment.
+pub fn get_geofence_event_count(env: &Env, shipment_id: u64) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&GeofenceKey::GeofenceEventCount(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Increment the geofence event count for a shipment and extend its TTL.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+pub fn increment_geofence_event_count(env: &Env, shipment_id: u64) {
+    let key = GeofenceKey::GeofenceEventCount(shipment_id);
+    let current = get_geofence_event_count(env, shipment_id);
+    env.storage()
+        .persistent()
+        .set(&key, &current.saturating_add(1));
+    let config = crate::config::get_config(env);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
+}
+
 // ============= Event Counter Storage Functions =============
 
 /// Get the event count for a shipment.
@@ -2023,6 +2268,24 @@ pub fn get_latest_settlement(env: &Env, shipment_id: u64) -> Option<u64> {
         .get(&SettlementKey::Latest(shipment_id))
 }
 
+/// Get all settlement IDs recorded for a shipment, oldest first.
+///
+/// Returns an empty `Vec` when no settlements have been recorded for the
+/// shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `Vec<u64>` - Ordered list of settlement IDs associated with the shipment.
+pub fn get_shipment_settlement_ids(env: &Env, shipment_id: u64) -> Vec<u64> {
+    env.storage()
+        .persistent()
+        .get(&SettlementKey::Ids(shipment_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
 /// Get the active settlement ID for a shipment.
 ///
 /// # Arguments
@@ -2177,7 +2440,7 @@ pub fn set_proposal_salt_used(env: &Env, salt: &BytesN<32>, proposal_id: u64, ex
 // ============= Shipment Dependency Storage Functions =============
 
 /// Get the prerequisite IDs for a dependent shipment.
-pub fn get_shipment_dependents(env: &Env, dependent_id: u64) -> Vec<u64> {
+pub fn get_shipment_prerequisites(env: &Env, dependent_id: u64) -> Vec<u64> {
     env.storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
@@ -2282,12 +2545,29 @@ pub fn append_status_hash(
         .set(status.clone(), visit_index.saturating_add(1));
     log.next_seq = seq.saturating_add(1);
 
-    // Bound the log: drop the visit that just fell out of the window. This is
-    // what keeps a ping-ponging shipment's state footprint constant.
-    let evicted = log.next_seq.checked_sub(MAX_STATUS_HASHES_PER_SHIPMENT + 1);
-    if let Some(seq) = evicted {
-        if seq < log.next_seq {
-            log.entries.remove(seq);
+    // Bound the log to MAX_STATUS_HASHES_PER_SHIPMENT entries. When the log
+    // overflows, prefer evicting the oldest *prior* `PartiallyDelivered` entry
+    // (whose proof is also retained in `DeliveryProofKey::PartialLog`) so many
+    // small partial-delivery slices do not push out earlier transit/checkpoint
+    // entries. Fall back to the oldest entry overall when no prior
+    // `PartiallyDelivered` entry exists.
+    if log.entries.len() > MAX_STATUS_HASHES_PER_SHIPMENT {
+        let mut evict_seq: Option<u32> = None;
+        let mut oldest_seq: Option<u32> = None;
+        for (entry_seq, entry) in log.entries.iter() {
+            if entry_seq == seq {
+                continue;
+            }
+            if oldest_seq.is_none() {
+                oldest_seq = Some(entry_seq);
+            }
+            if entry.status == ShipmentStatus::PartiallyDelivered {
+                evict_seq = Some(entry_seq);
+                break;
+            }
+        }
+        if let Some(target) = evict_seq.or(oldest_seq) {
+            log.entries.remove(target);
         }
     }
 
@@ -2326,13 +2606,9 @@ pub fn find_status_hash(
 /// taken.
 pub fn status_hash_history(env: &Env, shipment_id: u64) -> Vec<StatusHashRecord> {
     let log = get_status_hash_log(env, shipment_id);
-    let oldest = log.next_seq.saturating_sub(MAX_STATUS_HASHES_PER_SHIPMENT);
-
     let mut out = Vec::new(env);
-    for seq in oldest..log.next_seq {
-        if let Some(record) = log.entries.get(seq) {
-            out.push_back(record);
-        }
+    for (_, record) in log.entries.iter() {
+        out.push_back(record);
     }
     out
 }
@@ -2382,7 +2658,8 @@ pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
 /// also exposed for direct invocation in tests. Each key is removed from persistent storage
 /// if present, preventing unbounded growth of `ConfirmationHash`, `LastStatusUpdate`,
 /// `DeadlineWarningEmitted`, `BreachEventCount`, `MilestoneEventCount`, `EventCount`,
-/// `ShipmentDependents`, `EscrowFreezeReasonByShipment`, and `ActiveSettlement` entries.
+/// `GeofenceKey::GeofenceEventCount`, `ShipmentDependents`, `EscrowFreezeReasonByShipment`,
+/// and `ActiveSettlement` entries.
 /// The per-visit status-hash log and the partial-delivery proof log are purged
 /// alongside them.
 pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
@@ -2549,6 +2826,51 @@ mod tests {
                 .persistent()
                 .has(&DataKey::LastStatusUpdate(shipment_id)));
             assert_eq!(get_last_status_update(&env, shipment_id), Some(42));
+        });
+    }
+
+    #[test]
+    fn shipment_metadata_round_trip_uses_persistent_key() {
+        let (env, contract_id) = with_contract_env();
+        let shipment_id = 42u64;
+
+        env.as_contract(&contract_id, || {
+            // Nothing stored yet -> empty map.
+            assert_eq!(get_shipment_metadata(&env, shipment_id).len(), 0);
+
+            let mut metadata = Map::new(&env);
+            metadata.set(Symbol::new(&env, "temp"), Symbol::new(&env, "cold"));
+            metadata.set(Symbol::new(&env, "fragile"), Symbol::new(&env, "yes"));
+
+            set_shipment_metadata(&env, shipment_id, &metadata);
+
+            // Stored under the same key the TTL/cleanup code uses.
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::ShipmentMetadata(shipment_id)));
+
+            let stored = get_shipment_metadata(&env, shipment_id);
+            assert_eq!(stored.len(), 2);
+            assert_eq!(
+                stored.get(Symbol::new(&env, "temp")),
+                Some(Symbol::new(&env, "cold"))
+            );
+            assert_eq!(
+                stored.get(Symbol::new(&env, "fragile")),
+                Some(Symbol::new(&env, "yes"))
+            );
+
+            // Overwriting an existing entry succeeds.
+            let mut updated = Map::new(&env);
+            updated.set(Symbol::new(&env, "temp"), Symbol::new(&env, "warm"));
+            set_shipment_metadata(&env, shipment_id, &updated);
+            let stored = get_shipment_metadata(&env, shipment_id);
+            assert_eq!(stored.len(), 1);
+            assert_eq!(
+                stored.get(Symbol::new(&env, "temp")),
+                Some(Symbol::new(&env, "warm"))
+            );
         });
     }
 
