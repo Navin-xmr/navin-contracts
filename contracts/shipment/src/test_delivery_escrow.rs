@@ -79,10 +79,9 @@ fn test_update_status_delivered_decrements_active_count_before_release() {
     );
 
     crate::test_utils::advance_past_rate_limit(&env);
-    client.update_status(
-        &carrier,
+    client.confirm_delivery(
+        &receiver,
         &shipment_id,
-        &crate::ShipmentStatus::Delivered,
         &BytesN::from_array(&env, &[33u8; 32]),
     );
 
@@ -297,7 +296,7 @@ fn test_resolve_dispute_partial_refund() {
 
     let shipment = client.get_shipment(&shipment_id);
     assert_eq!(shipment.status, crate::ShipmentStatus::PartiallyRefunded);
-    assert_eq!(shipment.finalized, true);
+    assert!(shipment.finalized);
     assert_eq!(shipment.escrow_amount, 0);
 }
 
@@ -622,4 +621,440 @@ fn test_every_partial_delivery_proof_stays_verifiable() {
     // `verify_delivery_proof` still checks only the latest confirmation hash.
     assert!(client.verify_delivery_proof(&shipment_id, &second_hash));
     assert!(!client.verify_delivery_proof(&shipment_id, &first_hash));
+}
+
+// Partial-delivery 100% completion and dust sweep (issue #1358)
+
+fn count_events_by_topic(env: &Env, topic: &str) -> usize {
+    let target = Symbol::new(env, topic);
+    env.events()
+        .all()
+        .iter()
+        .filter(|(_contract, topics, _data)| {
+            topics.iter().any(|v| Symbol::from_val(env, &v) == target)
+        })
+        .count()
+}
+
+#[test]
+fn test_partial_delivery_33_33_34_completes_and_sweeps_remainder() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &shipment_id, &1_000_001);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[2u8; 32]),
+    );
+
+    let h1 = BytesN::from_array(&env, &[11u8; 32]);
+    let h2 = BytesN::from_array(&env, &[22u8; 32]);
+    let h3 = BytesN::from_array(&env, &[33u8; 32]);
+
+    // Slice 1: 33% releases 330,000, leaving 670,001.
+    client.confirm_partial_delivery(&receiver, &shipment_id, &h1, &33);
+    assert_eq!(count_events_by_topic(&env, "delivery_confirmed"), 0);
+    assert_eq!(count_events_by_topic(&env, "delivery_success"), 0);
+    let s1 = client.get_shipment(&shipment_id);
+    assert_eq!(s1.status, crate::ShipmentStatus::PartiallyDelivered);
+    assert_eq!(s1.escrow_amount, 670_001);
+    assert!(!s1.finalized);
+
+    // Slice 2: 33% releases 330,000, leaving 340,001.
+    client.confirm_partial_delivery(&receiver, &shipment_id, &h2, &33);
+    assert_eq!(count_events_by_topic(&env, "delivery_confirmed"), 0);
+    assert_eq!(count_events_by_topic(&env, "delivery_success"), 0);
+    let s2 = client.get_shipment(&shipment_id);
+    assert_eq!(s2.status, crate::ShipmentStatus::PartiallyDelivered);
+    assert_eq!(s2.escrow_amount, 340_001);
+    assert!(!s2.finalized);
+
+    // Slice 3: 34% reaches 100%, sweeps remaining 340,001 (including 1-unit dust),
+    // transitions to Delivered, and emits delivery + reputation events once.
+    client.confirm_partial_delivery(&receiver, &shipment_id, &h3, &34);
+    // Delivery and reputation events are emitted once, on the last slice.
+    assert_eq!(count_events_by_topic(&env, "delivery_confirmed"), 1);
+    assert_eq!(count_events_by_topic(&env, "delivery_success"), 1);
+    assert_eq!(count_events_by_topic(&env, "carrier_milestone_rate"), 1);
+    assert_eq!(count_events_by_topic(&env, "carrier_on_time_delivery"), 1);
+
+    let s3 = client.get_shipment(&shipment_id);
+    assert_eq!(s3.status, crate::ShipmentStatus::Delivered);
+    assert_eq!(s3.escrow_amount, 0);
+    assert!(s3.finalized);
+    assert_eq!(client.get_escrow_balance(&shipment_id), 0);
+    assert_eq!(client.get_active_shipment_count(&company), 0);
+}
+
+#[test]
+fn test_partial_delivery_slice_exceeding_100_percent_returns_invalid_amount() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &shipment_id, &1_000_001);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[2u8; 32]),
+    );
+
+    client.confirm_partial_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[11u8; 32]),
+        &60,
+    );
+
+    // 60 + 41 = 101% must fail with InvalidAmount.
+    let err = client.try_confirm_partial_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[22u8; 32]),
+        &41,
+    );
+    assert_eq!(err, Err(Ok(crate::NavinError::InvalidAmount)));
+
+    // State is unchanged and the exact remaining 40% completes delivery.
+    client.confirm_partial_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[33u8; 32]),
+        &40,
+    );
+    let final_shipment = client.get_shipment(&shipment_id);
+    assert_eq!(final_shipment.status, crate::ShipmentStatus::Delivered);
+    assert_eq!(final_shipment.escrow_amount, 0);
+    assert!(final_shipment.finalized);
+}
+
+#[test]
+fn test_partial_delivery_accounts_for_prior_milestone_releases() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let mut milestones = soroban_sdk::Vec::new(&env);
+    milestones.push_back((Symbol::new(&env, "warehouse"), 33u32));
+    milestones.push_back((Symbol::new(&env, "port"), 67u32));
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &milestones,
+        &deadline,
+    );
+    client.deposit_escrow(&company, &shipment_id, &1_000_001);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[2u8; 32]),
+    );
+
+    // Carrier hits the first milestone (33%), releasing 330,000 and leaving 670,001.
+    client.record_milestone(
+        &carrier,
+        &shipment_id,
+        &Symbol::new(&env, "warehouse"),
+        &BytesN::from_array(&env, &[3u8; 32]),
+    );
+    assert_eq!(client.get_escrow_balance(&shipment_id), 670_001);
+
+    // Receiver confirms 33% partial slice (cumulative 66%).
+    client.confirm_partial_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[11u8; 32]),
+        &33,
+    );
+    assert_eq!(
+        client.get_shipment(&shipment_id).status,
+        crate::ShipmentStatus::PartiallyDelivered
+    );
+    assert_eq!(client.get_escrow_balance(&shipment_id), 340_001);
+
+    // 33% milestone + 33% partial + 35% partial = 101% -> InvalidAmount.
+    assert_eq!(
+        client.try_confirm_partial_delivery(
+            &receiver,
+            &shipment_id,
+            &BytesN::from_array(&env, &[12u8; 32]),
+            &35,
+        ),
+        Err(Ok(crate::NavinError::InvalidAmount))
+    );
+
+    // Final 34% brings total (milestone + partial) to 100%, sweeping the remainder.
+    client.confirm_partial_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[22u8; 32]),
+        &34,
+    );
+    assert_eq!(count_events_by_topic(&env, "delivery_confirmed"), 1);
+    assert_eq!(count_events_by_topic(&env, "delivery_success"), 1);
+
+    let delivered = client.get_shipment(&shipment_id);
+    assert_eq!(delivered.status, crate::ShipmentStatus::Delivered);
+    assert_eq!(delivered.escrow_amount, 0);
+    assert!(delivered.finalized);
+}
+
+// Integration nonce consistency tests (issue #1356)
+
+#[test]
+fn test_confirm_delivery_without_escrow_increments_integration_nonce() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let confirmation_hash = BytesN::from_array(&env, &[41u8; 32]);
+
+    let (receiver, _carrier, shipment_id) = setup_shipment_with_status(
+        &env,
+        &client,
+        &admin,
+        &token_contract,
+        crate::ShipmentStatus::InTransit,
+    );
+
+    assert_eq!(client.get_escrow_balance(&shipment_id), 0);
+    let nonce_before = client.get_integration_nonce(&shipment_id);
+
+    client.confirm_delivery(&receiver, &shipment_id, &confirmation_hash);
+
+    assert_eq!(
+        client.get_integration_nonce(&shipment_id),
+        nonce_before + 1,
+        "confirm_delivery must increment integration_nonce even with zero escrow"
+    );
+}
+
+#[test]
+fn test_confirm_delivery_after_milestones_exhaust_escrow_increments_integration_nonce() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[51u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let mut milestones = soroban_sdk::Vec::new(&env);
+    milestones.push_back((Symbol::new(&env, "warehouse"), 40u32));
+    milestones.push_back((Symbol::new(&env, "port"), 60u32));
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &milestones,
+        &deadline,
+    );
+    client.deposit_escrow(&company, &shipment_id, &10_000);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[52u8; 32]),
+    );
+
+    // Exhaust 100% of escrow through milestone releases.
+    client.record_milestone(
+        &carrier,
+        &shipment_id,
+        &Symbol::new(&env, "warehouse"),
+        &BytesN::from_array(&env, &[53u8; 32]),
+    );
+    client.record_milestone(
+        &carrier,
+        &shipment_id,
+        &Symbol::new(&env, "port"),
+        &BytesN::from_array(&env, &[54u8; 32]),
+    );
+    assert_eq!(client.get_escrow_balance(&shipment_id), 0);
+
+    let nonce_before = client.get_integration_nonce(&shipment_id);
+    client.confirm_delivery(
+        &receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[55u8; 32]),
+    );
+
+    assert_eq!(
+        client.get_integration_nonce(&shipment_id),
+        nonce_before + 1,
+        "confirm_delivery must increment integration_nonce after milestones paid all escrow"
+    );
+}
+
+#[test]
+fn test_every_status_changing_entrypoint_increments_integration_nonce() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let deadline = env.ledger().timestamp() + 86_400;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let new_shipment = |seed: u8| {
+        client.create_shipment(
+            &company,
+            &receiver,
+            &carrier,
+            &BytesN::from_array(&env, &[seed; 32]),
+            &soroban_sdk::Vec::new(&env),
+            &deadline,
+        )
+    };
+
+    // 1. update_status (InTransit, AtCheckpoint) + confirm_delivery (with escrow)
+    let s1 = new_shipment(1);
+    client.deposit_escrow(&company, &s1, &5_000);
+    let n = client.get_integration_nonce(&s1);
+    client.update_status(
+        &carrier,
+        &s1,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[11u8; 32]),
+    );
+    assert_eq!(client.get_integration_nonce(&s1), n + 1);
+    crate::test_utils::advance_past_rate_limit(&env);
+    client.update_status(
+        &carrier,
+        &s1,
+        &crate::ShipmentStatus::AtCheckpoint,
+        &BytesN::from_array(&env, &[12u8; 32]),
+    );
+    assert_eq!(client.get_integration_nonce(&s1), n + 2);
+    // confirm_delivery with remaining escrow also increments by exactly 1.
+    client.confirm_delivery(&receiver, &s1, &BytesN::from_array(&env, &[13u8; 32]));
+    assert_eq!(client.get_integration_nonce(&s1), n + 3);
+
+    // 2. confirm_partial_delivery (PartiallyDelivered -> Delivered)
+    let s2 = new_shipment(2);
+    client.deposit_escrow(&company, &s2, &5_000);
+    client.update_status(
+        &carrier,
+        &s2,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[21u8; 32]),
+    );
+    let n = client.get_integration_nonce(&s2);
+    client.confirm_partial_delivery(&receiver, &s2, &BytesN::from_array(&env, &[22u8; 32]), &40);
+    assert_eq!(client.get_integration_nonce(&s2), n + 1);
+    client.confirm_partial_delivery(&receiver, &s2, &BytesN::from_array(&env, &[23u8; 32]), &60);
+    assert_eq!(client.get_integration_nonce(&s2), n + 2);
+
+    // 3. cancel_shipment (without escrow)
+    let s3 = new_shipment(3);
+    let n = client.get_integration_nonce(&s3);
+    client.cancel_shipment(&company, &s3, &BytesN::from_array(&env, &[31u8; 32]));
+    assert_eq!(client.get_integration_nonce(&s3), n + 1);
+
+    // 4. force_cancel_shipment
+    let s4 = new_shipment(4);
+    client.deposit_escrow(&company, &s4, &2_000);
+    let n = client.get_integration_nonce(&s4);
+    client.force_cancel_shipment(&admin, &s4, &BytesN::from_array(&env, &[41u8; 32]));
+    assert_eq!(client.get_integration_nonce(&s4), n + 1);
+
+    // 5. raise_dispute + resolve_dispute
+    let s5 = new_shipment(5);
+    client.deposit_escrow(&company, &s5, &2_000);
+    let n = client.get_integration_nonce(&s5);
+    client.raise_dispute(&company, &s5, &BytesN::from_array(&env, &[51u8; 32]));
+    assert_eq!(client.get_integration_nonce(&s5), n + 1);
+    client.resolve_dispute(
+        &admin,
+        &s5,
+        &crate::DisputeResolution::PartialRefund,
+        &BytesN::from_array(&env, &[52u8; 32]),
+    );
+    assert_eq!(client.get_integration_nonce(&s5), n + 2);
+
+    // 6. update_status -> Disputed
+    let s6 = new_shipment(6);
+    client.update_status(
+        &carrier,
+        &s6,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[61u8; 32]),
+    );
+    crate::test_utils::advance_past_rate_limit(&env);
+    let n = client.get_integration_nonce(&s6);
+    client.update_status(
+        &carrier,
+        &s6,
+        &crate::ShipmentStatus::Disputed,
+        &BytesN::from_array(&env, &[62u8; 32]),
+    );
+    assert_eq!(client.get_integration_nonce(&s6), n + 1);
+
+    // 7. refund_escrow (moves Created -> Cancelled)
+    let s7 = new_shipment(7);
+    client.deposit_escrow(&company, &s7, &3_000);
+    let n = client.get_integration_nonce(&s7);
+    client.refund_escrow(&company, &s7);
+    assert_eq!(client.get_integration_nonce(&s7), n + 1);
+
+    // 8. check_deadline (moves expired Created -> Cancelled)
+    let s8 = new_shipment(8);
+    let n = client.get_integration_nonce(&s8);
+    crate::test_utils::set_ledger_time(&env, deadline + 1);
+    client.check_deadline(&s8);
+    assert_eq!(client.get_integration_nonce(&s8), n + 1);
 }

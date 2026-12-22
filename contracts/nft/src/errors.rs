@@ -41,3 +41,37 @@ pub enum NftError {
     /// A transfer cannot send a token to the current owner.
     SameAccount = 21,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_discriminants_are_unchanged() {
+        assert_eq!(NftError::AlreadyInitialized as u32, 1);
+        assert_eq!(NftError::NotInitialized as u32, 2);
+        assert_eq!(NftError::NotAdmin as u32, 3);
+        assert_eq!(NftError::TokenDoesNotExist as u32, 4);
+        assert_eq!(NftError::NotOwner as u32, 5);
+        assert_eq!(NftError::TokenAlreadyMinted as u32, 6);
+        assert_eq!(NftError::MintToContract as u32, 7);
+        assert_eq!(NftError::ContractPaused as u32, 8);
+        assert_eq!(NftError::InvalidNameOrSymbol as u32, 9);
+        assert_eq!(NftError::BurnNotApproved as u32, 10);
+        assert_eq!(NftError::ApprovalNotActive as u32, 11);
+        assert_eq!(NftError::Overflow as u32, 12);
+        assert_eq!(NftError::InvalidBatchLength as u32, 13);
+        assert_eq!(NftError::TransferNotAllowed as u32, 14);
+        assert_eq!(NftError::NoProposedAdmin as u32, 15);
+        assert_eq!(NftError::BaseUriNotSet as u32, 16);
+        assert_eq!(NftError::InvalidUri as u32, 17);
+    }
+
+    #[test]
+    fn appended_discriminants_are_stable() {
+        assert_eq!(NftError::BatchTooLarge as u32, 18);
+        assert_eq!(NftError::SelfApproval as u32, 19);
+        assert_eq!(NftError::InvalidExpirationLedger as u32, 20);
+        assert_eq!(NftError::SameAccount as u32, 21);
+    }
+}

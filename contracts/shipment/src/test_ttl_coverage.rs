@@ -385,7 +385,7 @@ fn test_circuit_breaker_state_and_config_survive_past_original_ttl() {
 
 #[test]
 fn test_update_config_rejects_threshold_above_extension() {
-    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let (_env, client, admin, _token) = setup_initialized_shipment_env();
     let mut cfg = client.get_contract_config();
     cfg.shipment_ttl_threshold = 500_000;
     cfg.shipment_ttl_extension = 100_000;
@@ -404,4 +404,101 @@ fn test_update_config_rejects_extension_above_max_ttl() {
 
     let result = client.try_update_config(&admin, &cfg);
     assert_eq!(result, Err(Ok(NavinError::InvalidConfig)));
+}
+
+// ── #1360: extend_shipment_ttl existence check ──────────────────────────────
+
+#[test]
+fn test_extend_shipment_ttl_unknown_shipment_returns_not_found() {
+    let (_env, client, _admin, _token) = setup_initialized_shipment_env();
+
+    let result = client.try_extend_shipment_ttl(&999_999);
+    assert_eq!(result, Err(Ok(NavinError::ShipmentNotFound)));
+}
+
+#[test]
+fn test_extend_shipment_ttl_works_for_live_and_archived_shipments() {
+    use soroban_sdk::testutils::storage::Temporary;
+
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let shipment_id = create_basic_shipment(&env, &client, &admin);
+    let shipment = client.get_shipment(&shipment_id);
+
+    // Live shipment: permissionless renewal succeeds and extends persistent TTL.
+    client.extend_shipment_ttl(&shipment_id);
+    env.as_contract(&client.address, || {
+        assert!(
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::Shipment(shipment_id))
+                >= EXTEND_TO
+        );
+    });
+
+    // Cancel and archive the shipment into temporary storage.
+    let reason_hash = BytesN::from_array(&env, &[0xABu8; 32]);
+    client.cancel_shipment(&shipment.sender, &shipment_id, &reason_hash);
+    client.archive_shipment(&admin, &shipment_id);
+
+    // Advance until the archived temporary entry's remaining TTL drops below
+    // the configured renewal threshold, then renew via the permissionless
+    // public entrypoint.
+    let cfg = client.get_contract_config();
+    let archived_ttl_before = env.as_contract(&client.address, || {
+        env.storage()
+            .temporary()
+            .get_ttl(&DataKey::ArchivedShipment(shipment_id))
+    });
+    let ledgers_to_drop_below_threshold = archived_ttl_before
+        .saturating_sub(cfg.shipment_ttl_threshold)
+        .saturating_add(10);
+    advance_ledgers(&env, ledgers_to_drop_below_threshold);
+
+    client.extend_shipment_ttl(&shipment_id);
+
+    let archived_ttl_after = env.as_contract(&client.address, || {
+        env.storage()
+            .temporary()
+            .get_ttl(&DataKey::ArchivedShipment(shipment_id))
+    });
+    assert!(archived_ttl_after >= cfg.shipment_ttl_extension);
+
+    // Keep the contract instance alive past the archived temporary entry's TTL,
+    // then advance past expiry and confirm extend_shipment_ttl reports ShipmentNotFound.
+    env.as_contract(&client.address, || {
+        let instance_ttl = archived_ttl_after + 1_000;
+        env.storage()
+            .instance()
+            .extend_ttl(instance_ttl, instance_ttl);
+    });
+    advance_ledgers(&env, archived_ttl_after + 10);
+    let expired = client.try_extend_shipment_ttl(&shipment_id);
+    assert_eq!(expired, Err(Ok(NavinError::ShipmentNotFound)));
+}
+
+// ── #1354: geofence event counter TTL survival ──────────────────────────────
+
+#[test]
+fn test_extend_shipment_ttl_renews_geofence_event_counter() {
+    let (env, client, _admin, _token) = setup_initialized_shipment_env();
+    let shipment_id = 1u64;
+
+    env.as_contract(&client.address, || {
+        storage::increment_geofence_event_count(&env, shipment_id);
+        storage::extend_shipment_ttl(&env, shipment_id, THRESHOLD, EXTEND_TO);
+
+        let persistent = env.storage().persistent();
+        assert!(
+            persistent.get_ttl(&crate::types::GeofenceKey::GeofenceEventCount(shipment_id))
+                >= EXTEND_TO
+        );
+    });
+
+    // Advance past the default minimum persistent TTL; the counter must survive
+    // so the geofence cap does not reset while the shipment is alive.
+    advance_ledgers(&env, past_min_persistent_ttl(&env));
+
+    env.as_contract(&client.address, || {
+        assert_eq!(storage::get_geofence_event_count(&env, shipment_id), 1);
+    });
 }

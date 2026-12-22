@@ -9,7 +9,7 @@
 
 extern crate std;
 
-use crate::{BreachType, NavinShipment, NavinShipmentClient, Severity, ShipmentStatus};
+use crate::{BreachType, NavinError, NavinShipment, NavinShipmentClient, Severity, ShipmentStatus};
 use soroban_sdk::{
     contract, contractimpl, testutils::Events as _, Address, BytesN, Env, Symbol, TryFromVal,
 };
@@ -477,11 +477,12 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
     // Verify that escrow_frozen event was emitted by checking the event log
     let events = env.events().all();
     let escrow_frozen_found = events.iter().any(|(_contract, topics, _data)| {
-        topics.get(0).map_or(false, |topic| {
-            Symbol::try_from_val(&env, &topic)
-                .map(|symbol| symbol == Symbol::new(&env, "escrow_frozen"))
-                .unwrap_or(false)
-        })
+        matches!(
+            topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok()),
+            Some(symbol) if symbol == Symbol::new(&env, "escrow_frozen")
+        )
     });
     assert!(
         escrow_frozen_found,
@@ -494,7 +495,7 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
 #[test]
 fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
     let (env, client, admin, token) = setup();
-    let (id, _company, _receiver, carrier) = create_test_shipment(&env, &client, &admin, &token);
+    let (id, _company, receiver, carrier) = create_test_shipment(&env, &client, &admin, &token);
     enable_auto_dispute(&client, &admin);
 
     // Advance the shipment to Delivered status
@@ -502,7 +503,7 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &transit_hash);
 
     let delivery_hash = BytesN::from_array(&env, &[2u8; 32]);
-    client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &delivery_hash);
+    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     assert_eq!(
         client.get_shipment(&id).status,
@@ -510,11 +511,10 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
         "Shipment must be in Delivered status before the breach"
     );
 
-    let disputes_before = client.get_analytics().total_disputes;
-
     // Report a critical breach on the Delivered shipment
+    // Note: Delivered shipments are finalized, so report_condition_breach must fail
     let breach_hash = BytesN::from_array(&env, &[101u8; 32]);
-    client.report_condition_breach(
+    let result = client.try_report_condition_breach(
         &carrier,
         &id,
         &BreachType::TamperDetected,
@@ -522,25 +522,18 @@ fn test_auto_dispute_on_delivered_shipment_does_not_change_status() {
         &breach_hash,
     );
 
-    // The status must remain Delivered because Delivered -> Disputed is not a valid transition
+    // The shipment is finalized, so the call must fail with ShipmentFinalized (error 38)
+    assert_eq!(
+        result,
+        Err(Ok(NavinError::ShipmentFinalized)),
+        "report_condition_breach must fail on finalized (Delivered) shipment"
+    );
+
+    // The status must remain Delivered
     let shipment = client.get_shipment(&id);
     assert_eq!(
         shipment.status,
         ShipmentStatus::Delivered,
-        "Auto-dispute must not change status from Delivered (invalid transition)"
-    );
-
-    // The dispute counter must not be incremented
-    assert_eq!(
-        client.get_analytics().total_disputes,
-        disputes_before,
-        "total_disputes must not increment when auto-dispute transition is invalid"
-    );
-
-    // The freeze reason must not be set
-    let freeze_reason = client.get_escrow_freeze_reason(&id);
-    assert_eq!(
-        freeze_reason, None,
-        "escrow_freeze_reason must not be set when auto-dispute transition is invalid"
+        "Status must remain Delivered after failed breach report"
     );
 }

@@ -748,4 +748,77 @@ mod tests {
         let res = client.try_reactivate_role(&admin, &unassigned, &crate::types::Role::Carrier);
         assert_eq!(res, Err(Ok(crate::NavinError::RoleMismatch)));
     }
+
+    // ── raise_dispute suspension guard (issue #1366) ───────────────────────────
+
+    /// Regression test for #1366: a carrier an admin has suspended for
+    /// misconduct must not be able to call `raise_dispute` directly to
+    /// freeze escrow on its own shipments — the same outcome
+    /// `report_condition_breach`'s auto-dispute path already guards against.
+    #[test]
+    fn suspended_carrier_cannot_raise_dispute() {
+        let (env, client, admin) = setup();
+        let (_, _, carrier, shipment_id, _) = create_in_transit_shipment(&env, &client, &admin);
+
+        client.suspend_carrier(&admin, &carrier);
+
+        let reason_hash = BytesN::from_array(&env, &[0x99u8; 32]);
+        let result = client.try_raise_dispute(&carrier, &shipment_id, &reason_hash);
+        assert_eq!(
+            result,
+            Err(Ok(crate::NavinError::CarrierSuspended)),
+            "a suspended carrier must not be able to raise a dispute"
+        );
+
+        // The shipment must remain untouched by the failed call.
+        let shipment = client.get_shipment(&shipment_id);
+        assert_eq!(shipment.status, ShipmentStatus::InTransit);
+    }
+
+    /// The sender and receiver must still be able to dispute a shipment
+    /// whose carrier happens to be suspended.
+    #[test]
+    fn sender_and_receiver_can_still_raise_dispute_with_suspended_carrier() {
+        let (env, client, admin) = setup();
+        let (company, receiver, carrier, shipment_id, _) =
+            create_in_transit_shipment(&env, &client, &admin);
+
+        client.suspend_carrier(&admin, &carrier);
+
+        let reason_hash = BytesN::from_array(&env, &[0x99u8; 32]);
+        client.raise_dispute(&company, &shipment_id, &reason_hash);
+        assert_eq!(
+            client.get_shipment(&shipment_id).status,
+            ShipmentStatus::Disputed
+        );
+
+        // Second shipment so we can check the receiver path too (the first
+        // is now Disputed and can't be disputed again).
+        let (_, _, carrier2, shipment_id2, _) = create_in_transit_shipment(&env, &client, &admin);
+        client.suspend_carrier(&admin, &carrier2);
+        let shipment2 = client.get_shipment(&shipment_id2);
+        client.raise_dispute(&shipment2.receiver, &shipment_id2, &reason_hash);
+        assert_eq!(
+            client.get_shipment(&shipment_id2).status,
+            ShipmentStatus::Disputed
+        );
+        let _ = receiver;
+    }
+
+    /// A reactivated carrier can raise disputes again.
+    #[test]
+    fn reactivated_carrier_can_raise_dispute_again() {
+        let (env, client, admin) = setup();
+        let (_, _, carrier, shipment_id, _) = create_in_transit_shipment(&env, &client, &admin);
+
+        client.suspend_carrier(&admin, &carrier);
+        client.reactivate_carrier(&admin, &carrier);
+
+        let reason_hash = BytesN::from_array(&env, &[0x99u8; 32]);
+        client.raise_dispute(&carrier, &shipment_id, &reason_hash);
+        assert_eq!(
+            client.get_shipment(&shipment_id).status,
+            ShipmentStatus::Disputed
+        );
+    }
 }

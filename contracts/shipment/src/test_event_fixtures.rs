@@ -881,9 +881,6 @@ fn test_snapshot_company_suspension_event_payload() {
     assert!(event_timestamp > 0, "event timestamp must be non-zero");
 }
 
-#[test]
-fn test_snapshot_coverage_lifecycle_events() {}
-
 // ── #686: shipment_cancelled emitted from refund_escrow ──────────────────────
 #[test]
 fn test_refund_escrow_emits_both_escrow_refunded_and_shipment_cancelled() {

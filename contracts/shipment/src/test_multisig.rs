@@ -524,6 +524,51 @@ fn test_transfer_admin_action() {
 }
 
 #[test]
+fn test_multisig_transfer_admin_clears_pending_single_admin_proposal() {
+    // Regression test for #1369: a single-admin `transfer_admin` proposal
+    // left outstanding when a multisig `TransferAdmin` action executes must
+    // not survive the multisig transfer. Otherwise the stale proposed admin
+    // could later call `accept_admin_transfer` and take over from the admin
+    // the multisig signers actually chose.
+    let (env, client, admin, token_contract) = setup_shipment_env();
+
+    client.initialize(&admin, &token_contract);
+
+    let stale_proposed_admin = Address::generate(&env);
+    let multisig_new_admin = Address::generate(&env);
+
+    // The current admin proposes a single-admin transfer to one address...
+    client.transfer_admin(&admin, &stale_proposed_admin);
+
+    // ...but before it's accepted, admins set up multisig and transfer to a
+    // different address via the multisig path instead.
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+
+    client.init_multisig(&admin, &admins, &2);
+
+    let action = crate::AdminAction::TransferAdmin(multisig_new_admin.clone());
+    let proposal_id = client.propose_action(&admin1, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    // Multisig transfer took effect.
+    assert_eq!(client.get_admin(), multisig_new_admin);
+
+    // The stale single-admin proposal must no longer be acceptable.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.accept_admin_transfer(&stale_proposed_admin);
+    }));
+    assert!(result.is_err());
+
+    // Admin is still the multisig-chosen admin, not the stale proposed one.
+    assert_eq!(client.get_admin(), multisig_new_admin);
+}
+
+#[test]
 fn test_three_of_five_multisig() {
     let (env, client, admin, token_contract) = setup_shipment_env();
 
