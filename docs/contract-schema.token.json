@@ -1119,6 +1119,11 @@
           "doc": "Empty token name or symbol supplied to initialize().",
           "name": "InvalidMetadata",
           "value": 11
+        },
+        {
+          "doc": "batch_transfer() was called with more than MAX_BATCH_SIZE recipients.",
+          "name": "BatchTooLarge",
+          "value": 12
         }
       ]
     }

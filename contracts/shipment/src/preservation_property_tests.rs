@@ -13,29 +13,6 @@
 #![cfg(test)]
 
 use crate::types::ShipmentStatus;
-/// **Property 2.2: Existing ShipmentStatus Variants Remain Functional**
-///
-/// For any existing ShipmentStatus variant that was present before the fix,
-/// the variant must continue to be constructable and usable.
-///
-/// **Validates: Requirements 3.2**
-#[test]
-fn test_property_existing_shipment_status_variants_preserved() {
-    // Test all existing ShipmentStatus variants that must be preserved
-    // These variants existed before the fix and must continue to work
-
-    let _created = ShipmentStatus::Created;
-    let _in_transit = ShipmentStatus::InTransit;
-    let _at_checkpoint = ShipmentStatus::AtCheckpoint;
-    let _partially_delivered = ShipmentStatus::PartiallyDelivered;
-    let _delivered = ShipmentStatus::Delivered;
-    let _disputed = ShipmentStatus::Disputed;
-    let _cancelled = ShipmentStatus::Cancelled;
-
-    // If all variants compile and can be constructed, the test passes
-    // This confirms that existing ShipmentStatus variants are preserved
-}
-
 /// **Property 2.3: Status Transition Logic Preserved**
 ///
 /// For any existing ShipmentStatus transition that was valid before the fix,

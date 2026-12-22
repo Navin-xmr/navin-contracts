@@ -250,6 +250,24 @@ pub fn emit_proposal_executed(env: &Env, proposal_id: u64, action: &crate::types
     );
 }
 
+pub fn emit_proposal_cancelled(env: &Env, proposal_id: u64, cancelled_by: &Address) {
+    let (event_counter, idempotency_key) = next_global_event_metadata(
+        env,
+        crate::event_topics::PROPOSAL_CANCELLED,
+        crate::event_topics::HASH_DOMAIN_ADMIN,
+    );
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::PROPOSAL_CANCELLED),),
+        (
+            proposal_id,
+            cancelled_by.clone(),
+            EVENT_SCHEMA_VERSION,
+            event_counter,
+            idempotency_key,
+        ),
+    );
+}
+
 pub fn emit_circuit_breaker_config_updated(
     env: &Env,
     failure_threshold: u32,
@@ -1169,6 +1187,25 @@ pub fn emit_evidence_added(
             index,
             evidence_hash.clone(),
         ),
+    );
+}
+
+/// Emits a `metadata_updated` event when shipment metadata is updated.
+///
+/// Follows the contract's hash-and-emit model: the metadata key and value
+/// are published as symbols so off-chain consumers can track changes.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_metadata_updated(
+    env: &Env,
+    shipment_id: u64,
+    caller: &Address,
+    key: &Symbol,
+    value: &Symbol,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::METADATA_UPDATED),),
+        (shipment_id, caller.clone(), key.clone(), value.clone()),
     );
 }
 

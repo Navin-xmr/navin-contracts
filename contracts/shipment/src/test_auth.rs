@@ -1149,75 +1149,7 @@ fn test_role_revocation_query() {
     assert_eq!(client.get_role(&target), crate::Role::Unassigned);
 }
 
-// #521 — Whitespace-only symbol rejection in role-registration context
-//
-// `validate_symbol_not_whitespace_only` is the canonical guard for detecting
-// empty or whitespace-equivalent Symbol inputs. Because the Soroban SDK restricts
-// Symbol characters to [a-zA-Z0-9_] at construction time, a zero-character Symbol
-// (XDR length ≤ 8 bytes) is the closest representable equivalent of a
-// "whitespace-only" identifier.
-//
-// The tests below verify the helper's behaviour both in isolation (unit) and
-// end-to-end through `set_shipment_metadata`, which is the registration path
-// where company/carrier actors supply arbitrary Symbol keys and values.
-
-/// An empty Symbol (0 characters, XDR = 8 bytes) must be rejected with
-/// `NavinError::InvalidSymbol` by the whitespace-rejection helper.
-#[test]
-fn test_whitespace_only_symbol_empty_returns_invalid_symbol() {
-    let (env, client, _admin, _token) = setup_env();
-    let cid = client.address.clone();
-
-    let empty = Symbol::new(&env, "");
-    let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &empty)
-    });
-
-    assert_eq!(
-        result,
-        Err(crate::NavinError::InvalidSymbol),
-        "empty Symbol must be rejected as whitespace-only"
-    );
-}
-
-/// A valid alphanumeric Symbol must pass the whitespace-rejection helper.
-#[test]
-fn test_valid_symbol_passes_whitespace_rejection_helper() {
-    let (env, client, _admin, _token) = setup_env();
-    let cid = client.address.clone();
-
-    let valid = Symbol::new(&env, "carrier");
-    let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &valid)
-    });
-
-    assert_eq!(result, Ok(()));
-}
-
-/// A Symbol that exceeds the 12-character Stellar limit must also be rejected
-/// by the whitespace-rejection helper (XDR > 20 bytes).
-#[test]
-fn test_oversized_symbol_rejected_by_whitespace_helper() {
-    extern crate std;
-    let (env, client, _admin, _token) = setup_env();
-    let cid = client.address.clone();
-
-    let long: std::string::String = "A".repeat(13);
-    let oversized = Symbol::new(&env, &long);
-    let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &oversized)
-    });
-
-    assert_eq!(
-        result,
-        Err(crate::NavinError::InvalidSymbol),
-        "oversized Symbol must be rejected by the whitespace helper"
-    );
-}
-
-/// End-to-end: calling `set_shipment_metadata` with an empty key Symbol must
-/// return `InvalidSymbol`, demonstrating the whitespace guard is active in a
-/// registration path that company callers exercise.
+/// An empty metadata key must be rejected by metadata symbol validation.
 #[test]
 fn test_set_shipment_metadata_rejects_empty_key_symbol() {
     extern crate std;

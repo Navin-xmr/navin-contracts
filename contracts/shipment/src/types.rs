@@ -40,6 +40,8 @@ pub enum DataKey {
     UserRole(Address, Role),
     /// Role suspension status — (address, role) -> bool.
     RoleSuspended(Address, Role),
+    /// Carrier suspension source — (admin, carrier) -> bool, true if admin imposed.
+    CarrierSuspendedBy(Address, Address),
     /// Escrow balance for a shipment.
     Escrow(u64),
     /// Hash of proof-of-delivery data for a shipment.
@@ -166,8 +168,12 @@ pub enum AuditKey {
 pub enum DisputeKey {
     /// Number of evidence entries recorded for a shipment's dispute.
     EvidenceCount(u64),
+    /// Per-party evidence count — (shipment_id, submitter) -> count.
+    EvidenceCountBy(u64, Address),
     /// A single evidence hash — (shipment_id, zero-based index).
     Evidence(u64, u32),
+    /// Per-party duplicate marker — (shipment_id, submitter, hash) -> bool.
+    EvidenceSeen(u64, Address, BytesN<32>),
 }
 
 /// Storage keys for settlement bookkeeping that do not fit in [`DataKey`].
@@ -228,6 +234,8 @@ pub enum DeliveryProofKey {
     /// Every partial-delivery confirmation hash for one shipment, oldest first.
     /// Index `i` is the `i`-th `confirm_partial_delivery` call.
     PartialLog(u64),
+    /// Cumulative percentage confirmed via `confirm_partial_delivery` slices (0..=100).
+    PartialPercent(u64),
 }
 
 /// Persistent key for checkpoint-backed milestone releases.
@@ -235,6 +243,19 @@ pub enum DeliveryProofKey {
 pub enum MilestoneKey {
     /// Whether a shipment's named checkpoint was recorded.
     CheckpointRecorded(u64, Symbol),
+}
+
+/// Storage keys for multi-sig proposal cancellation state (issue #1365).
+///
+/// Kept separate from [`DataKey`] (which is at the `#[contracttype]` case limit)
+/// and stored outside [`Proposal`] so proposals persisted before an upgrade
+/// continue to decode without breaking storage compatibility.
+#[contracttype(export = false)]
+pub enum ProposalKey {
+    /// Whether a proposal has been cancelled (`proposal_id -> bool`).
+    ProposalCancelled(u64),
+    /// Multi-sig admins who have voted to cancel a proposal (`proposal_id -> Vec<Address>`).
+    CancelApprovals(u64),
 }
 
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
@@ -338,7 +359,7 @@ pub enum EscrowFreezeReason {
 /// let role = Role::Company;
 /// ```
 #[contracttype]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Role {
     /// A registered company that can create shipments.
     Company,
@@ -350,6 +371,14 @@ pub enum Role {
     Operator,
     /// No role assigned.
     Unassigned,
+}
+
+/// Status of a role for an address, combining the role and its suspension state.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleStatus {
+    pub role: Role,
+    pub suspended: bool,
 }
 
 /// Role change actions for RBAC audit trail.

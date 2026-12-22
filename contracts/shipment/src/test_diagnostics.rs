@@ -787,6 +787,7 @@ fn test_orphaned_counters_use_live_dispute_key_evidence_count() {
 
     let (env, client, _, _) = prepare_test();
     let shipment_id = 1u64;
+    let submitter = Address::generate(&env);
     let hash = BytesN::from_array(&env, &[0xEEu8; 32]);
 
     env.as_contract(&client.address, || {
@@ -795,7 +796,7 @@ fn test_orphaned_counters_use_live_dispute_key_evidence_count() {
             shipment_id
         ));
 
-        storage::append_evidence(&env, shipment_id, &hash);
+        storage::append_evidence(&env, shipment_id, &submitter, &hash);
         assert_eq!(storage::get_evidence_count(&env, shipment_id), 1);
         assert!(
             env.storage()

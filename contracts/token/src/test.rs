@@ -954,6 +954,21 @@ fn test_batch_transfer_rejects_over_max_batch() {
 }
 
 #[test]
+#[should_panic(expected = "Error(Contract, #12)")]
+fn test_batch_transfer_over_max_batch_panics_with_batch_too_large() {
+    let (env, client, admin) = setup_token_env();
+    initialize_token(&client, &env, &admin, 1_000_000);
+    let recipient = Address::generate(&env);
+
+    let mut recipients = soroban_sdk::Vec::new(&env);
+    for _ in 0..=crate::MAX_BATCH_SIZE {
+        recipients.push_back((recipient.clone(), 1));
+    }
+
+    client.batch_transfer(&admin, &recipients);
+}
+
+#[test]
 fn test_batch_transfer_skips_self_transfer_leg() {
     let (env, client, admin) = setup_token_env();
     initialize_token(&client, &env, &admin, 1_000_000);
