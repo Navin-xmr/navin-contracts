@@ -840,6 +840,12 @@ pub struct Proposal {
     pub expires_at: u64,
     /// Whether the proposal has been executed.
     pub executed: bool,
+    /// Whether the proposal was created with `propose_action_with_salt`.
+    ///
+    /// Signers use this to pick the matching digest helper: a salted proposal
+    /// is verified with `compute_proposal_digest_with_salt`, an unsalted one
+    /// with `compute_proposal_digest`.
+    pub salted: bool,
 }
 
 /// Notification types for backend indexing and push notifications.
