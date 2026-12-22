@@ -2685,9 +2685,14 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
         return;
     }
 
-    env.storage()
-        .persistent()
-        .remove(&DataKey::ConfirmationHash(shipment_id));
+    // #1377 — ConfirmationHash and the partial-delivery proof log are the
+    // delivery proof itself, not throwaway working state. Dropping them
+    // here used to make `verify_delivery_proof`/`verify_partial_delivery_proof`
+    // report an archived, correctly-delivered shipment as unverifiable
+    // (StatusHashNotFound), which is the one record an insurer or auditor
+    // is most likely to ask for after a shipment is closed. Both are left
+    // in place; only the IoT status-hash log (an unbounded per-visit log,
+    // not a proof) and the other working-state keys below are purged.
     env.storage()
         .persistent()
         .remove(&DataKey::LastStatusUpdate(shipment_id));
@@ -2718,19 +2723,12 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
     remove_shipment_dependents(env, shipment_id);
     // Drop the per-visit IoT status-hash log so archived shipments stop paying
-    // rent for verification hashes they can no longer transition.
+    // rent for verification hashes they can no longer transition. This log is
+    // not a delivery proof (see the comment above `ConfirmationHash`'s removal,
+    // which no longer happens here) — it's the full history of status-hash
+    // submissions, kept only to detect replay/tampering while the shipment
+    // was still live.
     purge_status_hash_log(env, shipment_id);
-    // The partial-delivery proof log and cumulative percent are purged with `ConfirmationHash`.
-    env.storage()
-        .persistent()
-        .remove(&DeliveryProofKey::PartialLog(shipment_id));
-    env.storage()
-        .persistent()
-        .remove(&DeliveryProofKey::PartialPercent(shipment_id));
-    // Remove the per-shipment geofence counter when the shipment is archived (#1354).
-    env.storage()
-        .persistent()
-        .remove(&GeofenceKey::GeofenceEventCount(shipment_id));
 }
 
 #[cfg(test)]

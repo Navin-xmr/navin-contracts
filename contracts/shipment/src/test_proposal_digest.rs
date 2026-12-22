@@ -462,7 +462,23 @@ mod tests {
     /// This tests that even very short expiry windows work correctly.
     #[test]
     fn proposal_with_minimum_expiry_window() {
-        let (env, client, admin, admin2) = setup_multisig();
+        let (env, admin) = crate::test_utils::setup_env();
+        let contract_id = env.register(crate::NavinShipment, ());
+        let client = crate::NavinShipmentClient::new(&env, &contract_id);
+        let token_id = env.register(crate::test_helpers::MockToken, ());
+        client.initialize(&admin, &token_id);
+        // 3-of-3, not setup_multisig()'s 2-of-2: a single approve below must
+        // NOT reach threshold and auto-execute (which would either swap
+        // `admin` out of the multisig list for a TransferAdmin (#1374), or
+        // brick the contract for an Upgrade) — this test is about expiry
+        // timing on a still-pending proposal, not execution.
+        let admin2 = Address::generate(&env);
+        let admin3 = Address::generate(&env);
+        let mut admins = soroban_sdk::Vec::new(&env);
+        admins.push_back(admin.clone());
+        admins.push_back(admin2.clone());
+        admins.push_back(admin3.clone());
+        client.init_multisig(&admin, &admins, &3);
 
         // Set minimum allowed expiry (1 hour = 3600 seconds)
         let mut config = client.get_contract_config();
@@ -646,7 +662,24 @@ mod tests {
     /// Verify that proposals expire at the correct ledger time threshold.
     #[test]
     fn proposal_expiry_enforced_at_correct_threshold() {
-        let (env, client, admin, admin2) = setup_multisig();
+        let (env, admin) = crate::test_utils::setup_env();
+        let contract_id = env.register(crate::NavinShipment, ());
+        let client = crate::NavinShipmentClient::new(&env, &contract_id);
+        let token_id = env.register(crate::test_helpers::MockToken, ());
+        client.initialize(&admin, &token_id);
+        // 3-of-3, not setup_multisig()'s 2-of-2: the single approve below
+        // must NOT reach threshold and auto-execute the TransferAdmin,
+        // which would swap `admin` out of the multisig list (#1374) and
+        // make the final try_approve_action(&admin, ...) fail with
+        // NotAnAdmin instead of exercising the expiry check this test is
+        // actually about.
+        let admin2 = Address::generate(&env);
+        let admin3 = Address::generate(&env);
+        let mut admins = soroban_sdk::Vec::new(&env);
+        admins.push_back(admin.clone());
+        admins.push_back(admin2.clone());
+        admins.push_back(admin3.clone());
+        client.init_multisig(&admin, &admins, &3);
 
         let action = crate::types::AdminAction::TransferAdmin(Address::generate(&env));
         let proposal_id = client.propose_action(&admin, &action);

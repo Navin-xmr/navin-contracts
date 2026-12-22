@@ -281,10 +281,13 @@ fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinE
 
 /// Shared existence check for the status-hash read paths.
 ///
-/// Accepts archived shipments too: their hash log is purged on archival, so the
-/// lookup falls through to `StatusHashNotFound`, but an archived shipment is
-/// still a real shipment and reporting `ShipmentNotFound` for it would be
-/// misleading.
+/// Accepts archived shipments too: the per-visit IoT status-hash log is
+/// purged on archival (see `storage::purge_status_hashes`), so the lookup
+/// falls through to `StatusHashNotFound`, but an archived shipment is still
+/// a real shipment and reporting `ShipmentNotFound` for it would be
+/// misleading. The delivery confirmation hash itself is *not* purged on
+/// archival (#1377) and stays verifiable through `verify_delivery_proof`
+/// for as long as the archived shipment record survives.
 fn require_shipment_exists(env: &Env, shipment_id: u64) -> Result<(), NavinError> {
     if storage::get_shipment(env, shipment_id).is_none()
         && storage::get_archived_shipment(env, shipment_id).is_none()
@@ -1100,6 +1103,33 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), NavinError> {
         return Err(NavinError::Unauthorized);
     }
     Ok(())
+}
+
+/// #1374 — when the admin role moves (via `accept_admin_transfer` or the
+/// multisig `TransferAdmin` action), swap the outgoing admin's entry in the
+/// multisig signer list for the incoming admin, if the outgoing admin was a
+/// signer at all. Approvals the outgoing admin already gave on proposals
+/// still pending at the time of transfer are left as-is: they were valid
+/// when cast, and re-litigating already-cast approvals risks stalling a
+/// proposal that would otherwise still reach threshold.
+pub(crate) fn swap_admin_in_multisig_list(env: &Env, old_admin: &Address, new_admin: &Address) {
+    let Some(admins) = storage::get_admin_list(env) else {
+        return;
+    };
+    if !admins.contains(old_admin) {
+        return;
+    }
+    let mut updated = soroban_sdk::Vec::new(env);
+    for a in admins.iter() {
+        if &a == old_admin {
+            if !updated.contains(new_admin) {
+                updated.push_back(new_admin.clone());
+            }
+        } else {
+            updated.push_back(a);
+        }
+    }
+    storage::set_admin_list(env, &updated);
 }
 
 fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> bool {
@@ -6233,7 +6263,9 @@ impl NavinShipment {
         require_initialized(&env)?;
         validation::validate_hash(&proof_hash)?;
 
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        // #1377 — read live or archived, like `verify_delivery_proof`, so an
+        // archived shipment's partial-delivery proofs stay verifiable too.
+        if get_shipment_for_read(&env, shipment_id).is_err() {
             return Err(NavinError::ShipmentNotFound);
         }
 
@@ -6252,7 +6284,7 @@ impl NavinShipment {
     pub fn get_partial_delivery_proof_count(env: Env, shipment_id: u64) -> Result<u32, NavinError> {
         require_initialized(&env)?;
 
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        if get_shipment_for_read(&env, shipment_id).is_err() {
             return Err(NavinError::ShipmentNotFound);
         }
 
@@ -6350,6 +6382,16 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        let old_admin = storage::get_admin(&env);
+
+        storage::set_admin(&env, &new_admin);
+        storage::clear_proposed_admin(&env);
+
+        // Also update the role for the new admin if it's not already set
+        storage::set_company_role(&env, &new_admin);
+        swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
+
+        events::emit_admin_transferred(&env, &old_admin, &new_admin);
         // Logged here (not in `transfer_admin`) because the transfer only
         // takes effect once the proposed admin accepts it — logging at
         // proposal time would record transfers that never complete.
@@ -6480,24 +6522,17 @@ impl NavinShipment {
         proposals::propose_action_inner(&env, &proposer, &action, None)
     }
 
-    /// Chain `dependent_id` behind `prereq_id`: once added, `dependent_id`
-    /// cannot advance to `InTransit` via `update_status` until `prereq_id`
-    /// reaches `Delivered`.
+    /// Return the id of the most recently created proposal, or 0 if none
+    /// has ever been created. Lets a client walk every proposal id from 1
+    /// without needing an off-chain index.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
-    /// * `company` - Caller; must own both shipments.
-    /// * `dependent_id` - The shipment that will be gated.
-    /// * `prereq_id` - The shipment that must deliver first.
-    ///
-    /// # Errors
-    /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::Unauthorized` - If `company` is not a Company, or does
-    ///   not own both shipments.
-    /// * `NavinError::ShipmentNotFound` - If either shipment id is unknown.
-    /// * `NavinError::CircularDependency` - If `dependent_id == prereq_id`,
-    ///   or adding this edge would create a dependency cycle (direct or
-    ///   indirect, through any existing chain).
+    pub fn get_proposal_count(env: Env) -> Result<u64, NavinError> {
+        require_initialized(&env)?;
+        Ok(storage::get_proposal_counter(&env))
+    }
+
     pub fn add_shipment_dependency(
         env: Env,
         company: Address,
@@ -6764,7 +6799,11 @@ impl NavinShipment {
                 env.deployer().update_current_contract_wasm(wasm_hash);
             }
             crate::types::AdminAction::TransferAdmin(new_admin) => {
-                audit::complete_admin_transfer(&env, &new_admin)?;
+                let old_admin = storage::get_admin(&env);
+                storage::set_admin(&env, &new_admin);
+                storage::set_company_role(&env, &new_admin);
+                swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
+                events::emit_admin_transferred(&env, &old_admin, &new_admin);
             }
             crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {
                 // Reason hash is mandatory and must be non-zero for audit trail.
@@ -7004,6 +7043,14 @@ impl NavinShipment {
     /// * `admin` - Contract admin executing the configuration.
     /// * `fee_bps` - Fee in basis points (capped at 1000).
     /// * `treasury` - Address where fees will be collected.
+    ///
+    /// # Errors
+    /// * `NavinError::InvalidAmount` - If `fee_bps` exceeds 1000.
+    /// * `NavinError::InvalidAddress` - If `treasury` is the zero address,
+    ///   this contract's own address, or the configured token contract.
+    ///   Fees sent to any of those three are unrecoverable: this contract
+    ///   has no withdrawal entrypoint, and the token contract's balance
+    ///   isn't tracked as anyone's escrow.
     pub fn set_platform_fee(
         env: Env,
         admin: Address,
@@ -7019,7 +7066,10 @@ impl NavinShipment {
             return Err(NavinError::InvalidAmount);
         }
 
-        if is_zero_address(&env, &treasury) {
+        if is_zero_address(&env, &treasury)
+            || treasury == env.current_contract_address()
+            || storage::get_token_contract(&env) == Some(treasury.clone())
+        {
             return Err(NavinError::InvalidAddress);
         }
 
