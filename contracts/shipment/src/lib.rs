@@ -205,6 +205,7 @@ mod e2e_test;
 mod stress_test;
 #[cfg(test)]
 mod test_dispute_evidence;
+mod test_shipment_dependencies;
 
 #[cfg(test)]
 mod test_instance_storage_bounded;
@@ -1105,32 +1106,7 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), NavinError> {
     Ok(())
 }
 
-/// #1374 — when the admin role moves (via `accept_admin_transfer` or the
-/// multisig `TransferAdmin` action), swap the outgoing admin's entry in the
-/// multisig signer list for the incoming admin, if the outgoing admin was a
-/// signer at all. Approvals the outgoing admin already gave on proposals
-/// still pending at the time of transfer are left as-is: they were valid
-/// when cast, and re-litigating already-cast approvals risks stalling a
-/// proposal that would otherwise still reach threshold.
-pub(crate) fn swap_admin_in_multisig_list(env: &Env, old_admin: &Address, new_admin: &Address) {
-    let Some(admins) = storage::get_admin_list(env) else {
-        return;
-    };
-    if !admins.contains(old_admin) {
-        return;
-    }
-    let mut updated = soroban_sdk::Vec::new(env);
-    for a in admins.iter() {
-        if &a == old_admin {
-            if !updated.contains(new_admin) {
-                updated.push_back(new_admin.clone());
-            }
-        } else {
-            updated.push_back(a);
-        }
-    }
-    storage::set_admin_list(env, &updated);
-}
+const MAX_DEPENDENCY_GRAPH_VISITS: u32 = 64;
 
 fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> bool {
     let mut visited = soroban_sdk::Vec::new(env);
@@ -1151,6 +1127,11 @@ fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> 
         }
         if already_visited {
             continue;
+        }
+
+        if visited.len() >= MAX_DEPENDENCY_GRAPH_VISITS {
+            // Bound traversal; treat as cycle to avoid unbounded work.
+            return true;
         }
         visited.push_back(current);
 
@@ -3155,7 +3136,7 @@ impl NavinShipment {
         }
         storage::archive_shipment(&env, shipment_id, &shipment);
         // Purge status hashes for terminal states (including PartiallyRefunded) — cleanup list per issue #783
-        storage::purge_status_hashes(&env, shipment_id);
+        storage::purge_archived_shipment_state(&env, shipment_id);
         events::emit_shipment_archived(&env, shipment_id, env.ledger().timestamp());
         Ok(())
     }
@@ -6566,7 +6547,7 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        // Dependencies apply only to the initial `Created -> InTransit` departure (#1357).
+        // Dependencies are only meaningful while the shipment is still being prepared.
         if dependent.status != ShipmentStatus::Created {
             return Err(NavinError::InvalidStatus);
         }
@@ -6575,12 +6556,7 @@ impl NavinShipment {
             return Err(NavinError::CircularDependency);
         }
 
-        storage::set_shipment_dependency(&env, dependent_id, prereq_id);
-        // #1370 — this entrypoint had no observable effect: no event, and
-        // the prerequisite list was only readable internally. Emit an event
-        // so indexers/backends can see the edge, matching every other
-        // state-mutating entrypoint in the contract.
-        events::emit_shipment_dependency_added(&env, dependent_id, prereq_id, &company);
+        storage::set_shipment_dependency(&env, dependent_id, prereq_id)?;
         Ok(())
     }
 
@@ -7128,7 +7104,7 @@ impl NavinShipment {
     /// Emit the one-time deadline warning when a shipment enters its warning window.
     /// This is permissionless so an indexer or scheduled crank can call it.
     ///
-    /// The warning window is `deadline_grace_seconds` from contract configuration.
+    /// The warning window is `deadline_warning_seconds` from contract configuration.
     /// Calls outside that window are harmless no-ops; repeated calls after the first
     /// warning are also no-ops. Finalized/terminal shipments are skipped, and the
     /// call is rejected while the contract is paused because it writes storage.
@@ -7168,8 +7144,8 @@ impl NavinShipment {
         }
 
         let now = env.ledger().timestamp();
-        let grace = config::get_config(&env).deadline_grace_seconds;
-        if now >= shipment.deadline || now.saturating_add(grace) < shipment.deadline {
+        let warning_window = config::get_config(&env).deadline_warning_seconds;
+        if now >= shipment.deadline || now.saturating_add(warning_window) < shipment.deadline {
             return Ok(());
         }
 

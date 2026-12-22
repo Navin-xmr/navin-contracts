@@ -909,3 +909,69 @@ fn test_health_check_does_not_flag_archived_partially_refunded() {
         "an archived PartiallyRefunded shipment must not be flagged"
     );
 }
+
+/// Archived terminal shipments must not leave orphaned escrow/evidence keys behind.
+#[test]
+fn test_archive_cleans_escrow_and_evidence_keys_for_health_check() {
+    let (env, client, admin, _token) = prepare_test();
+
+    // Case 1: delivered shipment (post-confirm_delivery state) then archived.
+    let (_company, _carrier, shipment_id) = create_health_check_shipment(&env, &client, &admin);
+    env.as_contract(&client.address, || {
+        let mut shipment = crate::storage::get_shipment(&env, shipment_id).unwrap();
+        shipment.status = ShipmentStatus::Delivered;
+        shipment.finalized = true;
+        crate::storage::set_shipment(&env, &shipment);
+        // confirm_delivery leaves a zero-balance escrow entry behind (regression #1385).
+        env.storage().persistent().set(&crate::types::DataKey::Escrow(shipment_id), &0i128);
+    });
+    client.archive_shipment(&admin, &shipment_id);
+
+    env.as_contract(&client.address, || {
+        assert!(!crate::storage::has_persistent_shipment(&env, shipment_id));
+        assert!(!crate::diagnostics::has_orphaned_counters(&env, shipment_id));
+        assert!(!crate::storage::has_escrow_entry(&env, shipment_id));
+        let health = crate::diagnostics::run_system_health_check(&env);
+        assert!(!health.storage_inconsistencies.contains(shipment_id));
+        assert!(health.anomalous_shipment_ids.is_empty());
+    });
+
+    // Case 2: disputed shipment with evidence, then terminal+archived.
+    let (company2, carrier2, shipment_id2) = create_health_check_shipment(&env, &client, &admin);
+    client.update_status(
+        &carrier2,
+        &shipment_id2,
+        &ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[0x41u8; 32]),
+    );
+    crate::test_utils::advance_ledger_time(&env, 3600);
+    client.raise_dispute(
+        &company2,
+        &shipment_id2,
+        &BytesN::from_array(&env, &[0x42u8; 32]),
+    );
+    client.add_dispute_evidence(
+        &company2,
+        &shipment_id2,
+        &BytesN::from_array(&env, &[0x44u8; 32]),
+    );
+
+    env.as_contract(&client.address, || {
+        let mut shipment = crate::storage::get_shipment(&env, shipment_id2).unwrap();
+        shipment.status = ShipmentStatus::Cancelled;
+        shipment.finalized = true;
+        crate::storage::set_shipment(&env, &shipment);
+        env.storage().persistent().set(&crate::types::DataKey::Escrow(shipment_id2), &0i128);
+    });
+    client.archive_shipment(&admin, &shipment_id2);
+
+    env.as_contract(&client.address, || {
+        assert!(!crate::storage::has_persistent_shipment(&env, shipment_id2));
+        assert!(!crate::diagnostics::has_orphaned_counters(&env, shipment_id2));
+        assert_eq!(crate::storage::get_evidence_count(&env, shipment_id2), 0);
+        assert!(!env.storage().persistent().has(&crate::types::DisputeKey::Evidence(shipment_id2, 0)));
+        let health = crate::diagnostics::run_system_health_check(&env);
+        assert!(!health.storage_inconsistencies.contains(shipment_id2));
+        assert!(health.anomalous_shipment_ids.is_empty());
+    });
+}

@@ -2439,6 +2439,9 @@ pub fn set_proposal_salt_used(env: &Env, salt: &BytesN<32>, proposal_id: u64, ex
 
 // ============= Shipment Dependency Storage Functions =============
 
+/// Maximum number of prerequisite shipments a single dependent may have.
+pub const MAX_SHIPMENT_DEPENDENCIES: u32 = 10;
+
 /// Get the prerequisite IDs for a dependent shipment.
 pub fn get_shipment_prerequisites(env: &Env, dependent_id: u64) -> Vec<u64> {
     env.storage()
@@ -2447,17 +2450,39 @@ pub fn get_shipment_prerequisites(env: &Env, dependent_id: u64) -> Vec<u64> {
         .unwrap_or(Vec::new(env))
 }
 
-/// Add a prerequisite for a dependent shipment and return the updated list.
-pub fn set_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) {
+/// Add a prerequisite for a dependent shipment, rejecting duplicates and cap overflow.
+pub fn set_shipment_dependency(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+) -> Result<(), crate::errors::NavinError> {
     let mut prereqs: Vec<u64> = env
         .storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
         .unwrap_or(Vec::new(env));
+
+    for i in 0..prereqs.len() {
+        if prereqs.get(i).unwrap() == prereq_id {
+            return Err(crate::errors::NavinError::DuplicateDependency);
+        }
+    }
+
+    if prereqs.len() >= MAX_SHIPMENT_DEPENDENCIES {
+        return Err(crate::errors::NavinError::DependencyLimitExceeded);
+    }
+
     prereqs.push_back(prereq_id);
-    env.storage()
-        .persistent()
-        .set(&DataKey::ShipmentDependents(dependent_id), &prereqs);
+    let key = DataKey::ShipmentDependents(dependent_id);
+    env.storage().persistent().set(&key, &prereqs);
+
+    let config = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        &key,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    Ok(())
 }
 
 /// Remove the prerequisite list for a dependent shipment from persistent storage.
@@ -2643,7 +2668,7 @@ pub fn extend_status_hash_ttl(env: &Env, shipment_id: u64, threshold: u32, exten
 
 /// Remove a shipment's entire status-hash log.
 ///
-/// Called from [`purge_status_hashes`] on terminal shipments so archived
+/// Called from [`purge_archived_shipment_state`] on terminal shipments so archived
 /// shipments do not keep paying rent for IoT verification hashes.
 pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
     let key = StatusHashKey::Log(shipment_id);
@@ -2651,24 +2676,20 @@ pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
     env.storage().temporary().remove(&key);
 }
 
-/// Purge per-shipment hash/state entries when a shipment reaches a terminal state.
+/// Purge per-shipment persistent state when a shipment is archived in a terminal state.
 ///
-/// Cleanup list includes Delivered, Cancelled, and PartiallyRefunded.
-/// Called by `archive_shipment` in `lib.rs` after moving the shipment to temporary storage;
-/// also exposed for direct invocation in tests. Each key is removed from persistent storage
-/// if present, preventing unbounded growth of `ConfirmationHash`, `LastStatusUpdate`,
-/// `DeadlineWarningEmitted`, `BreachEventCount`, `MilestoneEventCount`, `EventCount`,
-/// `GeofenceKey::GeofenceEventCount`, `ShipmentDependents`, `EscrowFreezeReasonByShipment`,
-/// and `ActiveSettlement` entries.
-/// The per-visit status-hash log and the partial-delivery proof log are purged
-/// alongside them.
-pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
+/// Called after the shipment record has been moved to temporary storage. Removes
+/// per-shipment keys that would otherwise be reported as orphaned or leak rent:
+/// confirmation/status hashes, warning/active-settlement markers, counters,
+/// dependents, escrow balance, and dispute evidence entries.
+///
+/// Settlement records (`SettlementKey::Latest` / `SettlementKey::Ids` and the
+/// settlement records themselves) are intentionally kept as immutable audit
+/// history and remain readable after archival.
+pub fn purge_archived_shipment_state(env: &Env, shipment_id: u64) {
     // Resolve status from persistent or archived storage. `archive_shipment`
     // moves the shipment to temporary storage *before* calling this, so the
-    // archived read is the one that actually matches on the archive path —
-    // checking only persistent storage made this function return early
-    // without removing anything, and no caller noticed because the purge
-    // targets are all optional keys.
+    // archived read is the one that actually matches on the archive path.
     let status_opt: Option<ShipmentStatus> = match get_shipment(env, shipment_id) {
         Some(shipment) => Some(shipment.status),
         None => get_archived_shipment(env, shipment_id).map(|shipment| shipment.status),
@@ -2720,7 +2741,24 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&DataKey::ShipmentMetadata(shipment_id));
-    // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
+    // Escrow balance is tracked separately; completed deliveries can leave a
+    // zero-balance entry behind, which diagnostics flags as orphaned.
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Escrow(shipment_id));
+
+    // Remove dispute evidence entries and their count.
+    let evidence_count = get_evidence_count(env, shipment_id);
+    for i in 0..evidence_count {
+        env.storage()
+            .persistent()
+            .remove(&DisputeKey::Evidence(shipment_id, i));
+    }
+    env.storage()
+        .persistent()
+        .remove(&DisputeKey::EvidenceCount(shipment_id));
+
+    // Also ensure dependents helper is cleared (covers instance->persistent migration).
     remove_shipment_dependents(env, shipment_id);
     // Drop the per-visit IoT status-hash log so archived shipments stop paying
     // rent for verification hashes they can no longer transition. This log is
