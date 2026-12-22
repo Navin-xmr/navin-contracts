@@ -789,6 +789,7 @@ fn test_orphaned_counters_use_live_dispute_key_evidence_count() {
     let shipment_id = 1u64;
     let submitter = Address::generate(&env);
     let hash = BytesN::from_array(&env, &[0xEEu8; 32]);
+    let submitter = Address::generate(&env);
 
     env.as_contract(&client.address, || {
         assert!(!crate::diagnostics::has_orphaned_counters(

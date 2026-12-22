@@ -64,9 +64,42 @@ pub fn propose_action_inner(
     }
 
     // Validate action
-    if let AdminAction::Upgrade(hash) = action {
-        if hash.to_array() == [0u8; 32] {
-            return Err(NavinError::InvalidHash);
+    //
+    // #1372 — only Upgrade was validated here. A ForceRelease/ForceRefund
+    // with a zero reason hash, an unknown shipment id, or an already
+    // terminal/finalized shipment, or a TransferAdmin to the zero or
+    // unchanged admin address, was stored without complaint and failed
+    // only at execution — inside the last approver's own transaction, so
+    // that signer's approval reverted and was lost, leaving the proposal
+    // pending until it expired (and `init_multisig` returning
+    // `MultiSigProposalPending` meanwhile). TransferAdmin was worse:
+    // execution had no check at all, so an approved typo could leave the
+    // contract admin-less. The execution-time checks stay, since state can
+    // still change between proposal and execution.
+    match action {
+        AdminAction::Upgrade(hash) => {
+            if hash.to_array() == [0u8; 32] {
+                return Err(NavinError::InvalidHash);
+            }
+        }
+        AdminAction::TransferAdmin(new_admin) => {
+            if crate::is_zero_address(env, new_admin) {
+                return Err(NavinError::InvalidConfig);
+            }
+            if *new_admin == storage::get_admin(env) {
+                return Err(NavinError::InvalidConfig);
+            }
+        }
+        AdminAction::ForceRelease(shipment_id, reason_hash) | AdminAction::ForceRefund(shipment_id, reason_hash) => {
+            validation::validate_hash(reason_hash)?;
+            let shipment =
+                storage::get_shipment(env, *shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+            if shipment.finalized
+                || shipment.status == ShipmentStatus::Delivered
+                || shipment.status == ShipmentStatus::Cancelled
+            {
+                return Err(NavinError::ShipmentAlreadyCompleted);
+            }
         }
     }
 

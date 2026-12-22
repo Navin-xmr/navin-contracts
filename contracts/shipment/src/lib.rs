@@ -187,6 +187,8 @@ mod test_rollback;
 #[cfg(test)]
 mod test_settlement_transitions;
 #[cfg(test)]
+mod test_shipment_dependencies;
+#[cfg(test)]
 mod test_suspension;
 #[cfg(test)]
 mod test_suspension_cascade;
@@ -1122,7 +1124,7 @@ fn would_create_cycle(env: &Env, dependent_id: u64, proposed_prereq_id: u64) -> 
         }
         visited.push_back(current);
 
-        let prereqs = storage::get_shipment_dependents(env, current);
+        let prereqs = storage::get_shipment_prerequisites(env, current);
         for i in 0..prereqs.len() {
             stack.push_back(prereqs.get(i).unwrap());
         }
@@ -3541,13 +3543,9 @@ impl NavinShipment {
         crate::validate_shipment_transition(&shipment.status, &new_status)?;
 
         // Prerequisite shipments (added via `add_shipment_dependency`) must all
-        // be Delivered when the shipment first leaves `Created` for `InTransit`.
-        // Later returns to `InTransit` (e.g. `AtCheckpoint -> InTransit`) are
-        // already on the road and must not re-check prerequisites, which could
-        // otherwise block a live leg if a delivered prerequisite was archived
-        // and later expired from temporary storage (#1357).
-        if shipment.status == ShipmentStatus::Created && new_status == ShipmentStatus::InTransit {
-            let prereqs = storage::get_shipment_dependents(&env, shipment_id);
+        // be Delivered before this shipment may advance to InTransit.
+        if new_status == ShipmentStatus::InTransit {
+            let prereqs = storage::get_shipment_prerequisites(&env, shipment_id);
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
                 let prereq_shipment =
@@ -5511,6 +5509,16 @@ impl NavinShipment {
                 return Err(NavinError::InsufficientFunds);
             }
 
+            // #1373 — settle_escrow moves a Created shipment to Cancelled,
+            // but only the status-transition emitters (cancel_shipment,
+            // force_cancel_shipment, check_deadline, RefundToCompany) also
+            // emit shipment_cancelled. Capture the pre-settlement status so
+            // we emit it once here too, but only when this call is what
+            // actually caused the Created -> Cancelled transition — not
+            // when the shipment was already Cancelled and only its escrow
+            // is being refunded.
+            let was_already_cancelled = shipment.status == ShipmentStatus::Cancelled;
+
             let destination = shipment.sender.clone();
             settle_escrow(
                 &env,
@@ -5519,6 +5527,16 @@ impl NavinShipment {
                 SettlementOperation::Refund,
                 ShipmentStatus::Cancelled,
             )?;
+
+            if !was_already_cancelled {
+                let empty_reason_hash = BytesN::from_array(&env, &[0u8; 32]);
+                events::emit_shipment_cancelled(
+                    &env,
+                    shipment_id,
+                    &caller,
+                    &empty_reason_hash,
+                );
+            }
 
             Ok(())
         })
@@ -6256,8 +6274,62 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
+        // #1371 — proposing the current admin as the new admin is a no-op
+        // that would still let anyone "accept" a transfer that changes
+        // nothing; reject it outright.
+        if new_admin == admin {
+            return Err(NavinError::InvalidConfig);
+        }
+
         storage::set_proposed_admin(&env, &new_admin);
         events::emit_admin_proposed(&env, &admin, &new_admin);
+
+        Ok(())
+    }
+
+    /// Read the currently pending proposed admin, if any.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    ///
+    /// # Returns
+    /// * `Ok(Some(address))` - If a transfer is pending.
+    /// * `Ok(None)` - If no transfer is pending (never proposed, already
+    ///   accepted, or cancelled).
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    pub fn get_proposed_admin(env: Env) -> Result<Option<Address>, NavinError> {
+        require_initialized(&env)?;
+        Ok(storage::get_proposed_admin(&env))
+    }
+
+    /// Cancel a pending admin role transfer. Only the current admin can call
+    /// this. Intended for withdrawing a transfer proposed to the wrong
+    /// address, or one whose proposed address may have been compromised
+    /// before it was accepted.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `admin` - Current administrator address.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::Unauthorized` - If caller is not the current admin.
+    /// * `NavinError::Unauthorized` - If no transfer is currently pending.
+    pub fn cancel_admin_transfer(env: Env, admin: Address) -> Result<(), NavinError> {
+        require_initialized(&env)?;
+        require_not_paused(&env)?;
+        admin.require_auth();
+
+        if storage::get_admin(&env) != admin {
+            return Err(NavinError::Unauthorized);
+        }
+
+        let proposed = storage::get_proposed_admin(&env).ok_or(NavinError::Unauthorized)?;
+
+        storage::clear_proposed_admin(&env);
+        events::emit_admin_transfer_cancelled(&env, &admin, &proposed);
 
         Ok(())
     }
@@ -6408,27 +6480,24 @@ impl NavinShipment {
         proposals::propose_action_inner(&env, &proposer, &action, None)
     }
 
-    /// Register a prerequisite shipment (`prereq_id`) that must be `Delivered`
-    /// before `dependent_id` can first leave `Created` for `InTransit`.
-    ///
-    /// Dependencies can only be added while `dependent_id` is still in `Created`
-    /// status so a company cannot retroactively block a shipment that is already
-    /// in transit (#1357).
+    /// Chain `dependent_id` behind `prereq_id`: once added, `dependent_id`
+    /// cannot advance to `InTransit` via `update_status` until `prereq_id`
+    /// reaches `Delivered`.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
-    /// * `company` - Company address owning both shipments.
-    /// * `dependent_id` - Shipment that must wait for the prerequisite.
-    /// * `prereq_id` - Prerequisite shipment that must reach `Delivered` first.
+    /// * `company` - Caller; must own both shipments.
+    /// * `dependent_id` - The shipment that will be gated.
+    /// * `prereq_id` - The shipment that must deliver first.
     ///
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::ContractPaused` - If the contract is paused.
-    /// * `NavinError::Unauthorized` - If caller is not a Company or does not own both shipments.
-    /// * `NavinError::ShipmentNotFound` - If either shipment does not exist.
-    /// * `NavinError::InvalidStatus` - If `dependent_id` is no longer in `Created` status.
-    /// * `NavinError::CircularDependency` - If `dependent_id == prereq_id` or adding the link
-    ///   would create a cycle.
+    /// * `NavinError::Unauthorized` - If `company` is not a Company, or does
+    ///   not own both shipments.
+    /// * `NavinError::ShipmentNotFound` - If either shipment id is unknown.
+    /// * `NavinError::CircularDependency` - If `dependent_id == prereq_id`,
+    ///   or adding this edge would create a dependency cycle (direct or
+    ///   indirect, through any existing chain).
     pub fn add_shipment_dependency(
         env: Env,
         company: Address,
@@ -6472,7 +6541,38 @@ impl NavinShipment {
         }
 
         storage::set_shipment_dependency(&env, dependent_id, prereq_id);
+        // #1370 — this entrypoint had no observable effect: no event, and
+        // the prerequisite list was only readable internally. Emit an event
+        // so indexers/backends can see the edge, matching every other
+        // state-mutating entrypoint in the contract.
+        events::emit_shipment_dependency_added(&env, dependent_id, prereq_id, &company);
         Ok(())
+    }
+
+    /// Read the prerequisite shipment ids that must all reach `Delivered`
+    /// before `shipment_id` may advance to `InTransit`.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - The dependent shipment to query.
+    ///
+    /// # Returns
+    /// * The list of prerequisite shipment ids added via
+    ///   `add_shipment_dependency`, in the order they were added. Empty if
+    ///   none have been added.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If `shipment_id` is unknown.
+    pub fn get_shipment_prerequisites(
+        env: Env,
+        shipment_id: u64,
+    ) -> Result<soroban_sdk::Vec<u64>, NavinError> {
+        require_initialized(&env)?;
+        if storage::get_shipment(&env, shipment_id).is_none() {
+            return Err(NavinError::ShipmentNotFound);
+        }
+        Ok(storage::get_shipment_prerequisites(&env, shipment_id))
     }
 
     /// Propose an action with a one-time salt.

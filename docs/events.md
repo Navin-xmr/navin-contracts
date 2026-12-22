@@ -29,6 +29,7 @@
    - [escrow_frozen](#escrow_frozen)
 6. [Carrier Events](#carrier-events)
    - [carrier_handoff](#carrier_handoff)
+   - [shipment_dependency_added](#shipment_dependency_added)
    - [condition_breach](#condition_breach)
    - [carrier_breach](#carrier_breach)
    - [carrier_dispute_loss](#carrier_dispute_loss)
@@ -48,6 +49,7 @@
 8. [Admin Events](#admin-events)
    - [admin_proposed](#admin_proposed)
    - [admin_transferred](#admin_transferred)
+   - [admin_transfer_cancelled](#admin_transfer_cancelled)
    - [contract_upgraded](#contract_upgraded)
    - [migration_reported](#migration_reported)
    - [contract_paused](#contract_paused)
@@ -225,72 +227,74 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 
 ## Events Index
 
-| Event symbol                  | Category  | Emitted by (contract function)                                                                                                                          |
-| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `shipment_created`            | Lifecycle | `create_shipment`, `create_shipments_batch`                                                                                                             |
-| `status_updated`              | Lifecycle | `update_status`                                                                                                                                         |
-| `milestone_recorded`          | Lifecycle | `record_milestone`, `handoff_shipment`                                                                                                                  |
-| `delivery_success`            | Lifecycle | `confirm_delivery`                                                                                                                                      |
-| `shipment_cancelled`          | Lifecycle | `cancel_shipment`                                                                                                                                       |
-| `shipment_expired`            | Lifecycle | `check_deadline`                                                                                                                                        |
-| `escrow_deposited`            | Escrow    | `deposit_escrow`                                                                                                                                        |
-| `escrow_released`             | Escrow    | `confirm_delivery`, `cancel_shipment`, `resolve_dispute`, `execute_proposal`                                                                            |
-| `escrow_refunded`             | Escrow    | `cancel_shipment`, `resolve_dispute`, `check_deadline`, `execute_proposal`                                                                              |
-| `proof_mint_failed`           | Escrow    | Final settlement — see [proof_mint_failed](#proof_mint_failed)                                                                                          |
-| `carrier_handoff`             | Carrier   | `handoff_shipment`                                                                                                                                      |
-| `condition_breach`            | Carrier   | `report_condition_breach`                                                                                                                               |
-| `carrier_breach`              | Carrier   | `report_condition_breach`                                                                                                                               |
-| `carrier_dispute_loss`        | Carrier   | `resolve_dispute`                                                                                                                                       |
-| `dispute_raised`              | Dispute   | `raise_dispute`                                                                                                                                         |
-| `admin_proposed`              | Admin     | `propose_action`                                                                                                                                        |
-| `admin_transferred`           | Admin     | `accept_admin_transfer`, `execute_proposal`                                                                                                             |
-| `contract_upgraded`           | Admin     | `upgrade`, `execute_proposal`                                                                                                                           |
-| `migration_reported`          | Admin     | `upgrade`                                                                                                                                               |
-| `contract_paused`             | Admin     | `pause`                                                                                                                                                 |
-| `contract_unpaused`           | Admin     | `unpause`                                                                                                                                               |
-| `force_cancelled`             | Admin     | `force_cancel_shipment`                                                                                                                                 |
-| `force_released`              | Admin     | `execute_proposal`                                                                                                                                      |
-| `force_refunded`              | Admin     | `execute_proposal`                                                                                                                                      |
-| `fee_config_updated`          | Admin     | `set_platform_fee`                                                                                                                                      |
-| `proposal_digest`             | Admin     | `propose_action`                                                                                                                                        |
-| `config_updated`              | Admin     | `update_config`, `set_circuit_breaker_config`                                                                                                           |
-| `quota_set`                   | Admin     | `set_creation_quota`                                                                                                                                    |
-| `init`                        | Admin     | `initialize`                                                                                                                                            |
-| `set_limit`                   | Admin     | `set_shipment_limit`                                                                                                                                    |
-| `set_cmp_limit`               | Admin     | `set_company_shipment_limit`                                                                                                                            |
-| `milestone_payment_released`  | Escrow    | `record_milestone`, `release_milestone_payment`                                                                                                         |
-| `platform_fee_collected`      | Escrow    | `deposit_escrow`                                                                                                                                        |
-| `escrow_frozen`               | Escrow    | `update_status`, `raise_dispute`                                                                                                                        |
-| `dispute_resolved`            | Dispute   | `resolve_dispute`                                                                                                                                       |
-| `evidence_added`              | Dispute   | `add_dispute_evidence`                                                                                                                                  |
-| `carrier_late_delivery`       | Carrier   | `confirm_delivery`, `confirm_partial_delivery`                                                                                                          |
-| `carrier_on_time_delivery`    | Carrier   | `confirm_delivery`, `confirm_partial_delivery`                                                                                                          |
-| `carrier_handoff_completed`   | Carrier   | `handoff_shipment`                                                                                                                                      |
-| `carrier_milestone_rate`      | Carrier   | `confirm_delivery`, `confirm_partial_delivery`                                                                                                          |
-| `carrier_suspended`           | Carrier   | `suspend_carrier`                                                                                                                                       |
-| `carrier_reactivated`         | Carrier   | `reactivate_carrier`                                                                                                                                    |
-| `delivery_confirmed`          | Carrier   | `confirm_delivery`, `confirm_partial_delivery`                                                                                                          |
-| `geofence_event`              | Carrier   | `report_geofence_event`                                                                                                                                 |
-| `eta_updated`                 | Carrier   | `update_eta`                                                                                                                                            |
-| `role_revoked`                | RBAC      | `revoke_role`                                                                                                                                           |
-| `role_changed`                | RBAC      | `add_company`, `add_carrier`, `add_guardian`, `add_operator`, `revoke_role`, `suspend_role`, `reactivate_role`, `suspend_company`, `reactivate_company` |
-| `add_wl`                      | RBAC      | `add_carrier_to_whitelist`                                                                                                                              |
-| `rm_wl`                       | RBAC      | `remove_carrier_from_whitelist`                                                                                                                         |
-| `audit_role_assigned`         | Audit     | `add_company`, `add_carrier`, `add_guardian`, `add_operator`                                                                                            |
-| `audit_role_revoked`          | Audit     | `revoke_role`                                                                                                                                           |
-| `audit_role_suspended`        | Audit     | `suspend_role`                                                                                                                                          |
-| `audit_role_reactivated`      | Audit     | `reactivate_role`                                                                                                                                       |
-| `audit_admin_transferred`     | Audit     | `accept_admin_transfer`                                                                                                                                 |
-| `audit_carrier_whitelisted`   | Audit     | `add_carrier_to_whitelist`                                                                                                                              |
-| `audit_carrier_unwhitelisted` | Audit     | `remove_carrier_from_whitelist`                                                                                                                         |
-| `audit_company_suspended`     | Audit     | `suspend_company`                                                                                                                                       |
-| `audit_company_reactivated`   | Audit     | `reactivate_company`                                                                                                                                    |
-| `audit_carrier_suspended`     | Audit     | `suspend_carrier`                                                                                                                                       |
-| `audit_carrier_reactivated`   | Audit     | `reactivate_carrier`                                                                                                                                    |
-| `ms_init`                     | Multisig  | `init_multisig`                                                                                                                                         |
-| `approve`                     | Multisig  | `approve_action`                                                                                                                                        |
-| `executed`                    | Multisig  | `execute_proposal`                                                                                                                                      |
-| `notification`                | System    | Multiple — see [notification](#notification)                                                                                                            |
+| Event symbol           | Category  | Emitted by (contract function)                                                |
+| ---------------------- | --------- | ----------------------------------------------------------------------------- |
+| `shipment_created`     | Lifecycle | `create_shipment`, `create_shipments_batch`                                   |
+| `status_updated`       | Lifecycle | `update_status`                                                               |
+| `milestone_recorded`   | Lifecycle | `record_milestone`, `carrier_handoff`                                         |
+| `delivery_success`     | Lifecycle | `confirm_delivery`                                                            |
+| `shipment_cancelled`   | Lifecycle | `cancel_shipment`, `refund_escrow` (when it moves a `Created` shipment to `Cancelled`) |
+| `shipment_expired`     | Lifecycle | `expire_shipment`                                                             |
+| `escrow_deposited`     | Escrow    | `deposit_escrow`                                                              |
+| `escrow_released`      | Escrow    | `confirm_delivery`, `cancel_shipment`, `resolve_dispute`, `multi_sig_execute` |
+| `escrow_refunded`      | Escrow    | `cancel_shipment`, `resolve_dispute`, `expire_shipment`, `multi_sig_execute`  |
+| `proof_mint_failed`    | Escrow    | Final settlement — see [proof_mint_failed](#proof_mint_failed)                |
+| `carrier_handoff`      | Carrier   | `carrier_handoff`                                                             |
+| `shipment_dependency_added` | Lifecycle | `add_shipment_dependency`                                                |
+| `condition_breach`     | Carrier   | `report_condition_breach`                                                     |
+| `carrier_breach`       | Carrier   | `report_condition_breach`                                                     |
+| `carrier_dispute_loss` | Carrier   | `resolve_dispute`                                                             |
+| `dispute_raised`       | Dispute   | `raise_dispute`                                                               |
+| `admin_proposed`       | Admin     | `propose_admin`                                                               |
+| `admin_transferred`    | Admin     | `accept_admin`, `multi_sig_execute`                                           |
+| `admin_transfer_cancelled` | Admin | `cancel_admin_transfer`                                                      |
+| `contract_upgraded`    | Admin     | `upgrade_contract`, `multi_sig_execute`                                       |
+| `migration_reported`   | Admin     | `upgrade`                                                                      |
+| `contract_paused`      | Admin     | `pause`                                                                         |
+| `contract_unpaused`    | Admin     | `unpause`                                                                       |
+| `force_cancelled`      | Admin     | `force_cancel_shipment`                                                         |
+| `force_released`       | Admin     | `execute_proposal`                                                              |
+| `force_refunded`       | Admin     | `execute_proposal`                                                              |
+| `fee_config_updated`   | Admin     | `set_platform_fee`                                                              |
+| `proposal_digest`      | Admin     | `propose_action`                                                                |
+| `config_updated`       | Admin     | `update_config`, `set_circuit_breaker_config`                                  |
+| `quota_set`            | Admin     | `set_creation_quota`                                                            |
+| `init`                 | Admin     | `initialize`                                                                  |
+| `set_limit`            | Admin     | `set_shipment_limit`                                                          |
+| `set_cmp_limit`        | Admin     | `set_company_shipment_limit`                                                  |
+| `milestone_payment_released` | Escrow | `record_milestone`, `record_milestones_batch`, `release_milestone_payment` |
+| `platform_fee_collected` | Escrow  | `deposit_escrow`                                                               |
+| `escrow_frozen`        | Escrow    | `update_status`, `raise_dispute`                                               |
+| `dispute_resolved`     | Dispute   | `resolve_dispute`                                                              |
+| `evidence_added`       | Dispute   | `add_dispute_evidence`                                                         |
+| `carrier_late_delivery` | Carrier  | `confirm_delivery`, `confirm_partial_delivery`                                |
+| `carrier_on_time_delivery` | Carrier | `confirm_delivery`, `confirm_partial_delivery`                               |
+| `carrier_handoff_completed` | Carrier | `handoff_shipment`                                                            |
+| `carrier_milestone_rate` | Carrier  | `confirm_delivery`, `confirm_partial_delivery`                                |
+| `carrier_suspended`    | Carrier   | `suspend_carrier`                                                              |
+| `carrier_reactivated`  | Carrier   | `reactivate_carrier`                                                           |
+| `delivery_confirmed`  | Carrier   | `confirm_delivery`, `confirm_partial_delivery`                                |
+| `geofence_event`       | Carrier   | `report_geofence_event`                                                        |
+| `eta_updated`          | Carrier   | `update_eta`                                                                   |
+| `role_revoked`         | RBAC      | `revoke_role`                                                                  |
+| `role_changed`         | RBAC      | `add_company`, `add_carrier`, `add_guardian`, `add_operator`, `revoke_role`, `suspend_role`, `reactivate_role`, `suspend_company`, `reactivate_company` |
+| `add_wl`               | RBAC      | `add_carrier_to_whitelist`                                                     |
+| `rm_wl`                | RBAC      | `remove_carrier_from_whitelist`                                                |
+| `audit_role_assigned`  | Audit     | `add_company`, `add_carrier`, `add_guardian`, `add_operator`                  |
+| `audit_role_revoked`   | Audit     | `revoke_role`                                                                  |
+| `audit_role_suspended` | Audit     | `suspend_role`                                                                 |
+| `audit_role_reactivated` | Audit   | `reactivate_role`                                                              |
+| `audit_admin_transferred` | Audit  | `accept_admin_transfer`                                                       |
+| `audit_carrier_whitelisted` | Audit | `add_carrier_to_whitelist`                                                    |
+| `audit_carrier_unwhitelisted` | Audit | `remove_carrier_from_whitelist`                                               |
+| `audit_company_suspended` | Audit  | `suspend_company`                                                              |
+| `audit_company_reactivated` | Audit | `reactivate_company`                                                          |
+| `audit_carrier_suspended` | Audit   | `suspend_carrier`                                                              |
+| `audit_carrier_reactivated` | Audit | `reactivate_carrier`                                                          |
+| `ms_init`              | Multisig  | `init_multisig`                                                                |
+| `approve`              | Multisig  | `approve_action`                                                               |
+| `executed`             | Multisig  | `execute_proposal`                                                             |
+| `notification`         | System    | Multiple — see [notification](#notification)                                  |
 
 ---
 
@@ -417,7 +421,7 @@ Emitted when the receiver confirms that a shipment has been successfully deliver
 Emitted when a company or admin cancels a shipment.
 
 **Topic:** `"shipment_cancelled"`
-**Emitted by:** `cancel_shipment`
+**Emitted by:** `cancel_shipment`, `refund_escrow` (when it is what transitions a `Created` shipment to `Cancelled` — not emitted again if the shipment was already `Cancelled`)
 **Caller role:** Company (own shipments) or Admin
 
 | #   | Field         | Soroban Type     | Description                                                        |
@@ -611,6 +615,26 @@ Emitted when shipment ownership transfers to a new carrier.
 
 ---
 
+## Shipment Dependency Events
+
+### `shipment_dependency_added`
+
+Emitted when a company chains a shipment behind a prerequisite via `add_shipment_dependency`. Once added, `dependent_id` cannot advance to `InTransit` until `prereq_id` reaches `Delivered`.
+
+**Topic:** `"shipment_dependency_added"`
+**Emitted by:** `add_shipment_dependency`
+**Caller role:** Company (must own both shipments)
+
+| #   | Field          | Soroban Type | Description                                   |
+| --- | -------------- | ------------ | ---------------------------------------------- |
+| 1   | `dependent_id` | `u64`        | The shipment that is now gated                 |
+| 2   | `prereq_id`    | `u64`        | The shipment that must reach `Delivered` first |
+| 3   | `company`      | `Address`    | Company that added the dependency              |
+
+**Backend action:** Record the dependency edge so the gating relationship is queryable off-chain too (the on-chain getter is `get_shipment_prerequisites`).
+
+---
+
 ### `condition_breach`
 
 Emitted when a carrier reports that sensor conditions were violated.
@@ -725,7 +749,24 @@ Emitted when a carrier completes their portion of transport and hands off.
 
 ---
 
-### `carrier_milestone_rate`
+### `admin_transfer_cancelled`
+
+Emitted when the current admin withdraws a pending admin role transfer before it is accepted — e.g. because it was proposed to the wrong address, or the proposed address may have been compromised.
+
+**Topic:** `"admin_transfer_cancelled"`
+**Emitted by:** `cancel_admin_transfer`
+**Caller role:** Admin
+
+| #   | Field                       | Soroban Type | Description                                  |
+| --- | --------------------------- | ------------ | --------------------------------------------- |
+| 1   | `admin`                     | `Address`    | Admin that cancelled the transfer              |
+| 2   | `cancelled_proposed_admin`  | `Address`    | The proposed admin address that is no longer pending |
+
+**Backend action:** Clear any record of the pending admin transfer.
+
+---
+
+### `contract_upgraded`
 
 Emitted after a milestone is recorded to track milestone completion rate.
 
