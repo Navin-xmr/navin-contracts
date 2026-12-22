@@ -138,12 +138,7 @@ impl CircuitBreakerPreset {
 /// shipment TTL threshold/extension, so RBAC- and transfer-path reads never
 /// hit an archived entry.
 fn extend_breaker_key_ttl(env: &Env, key: &DataKey) {
-    let cfg = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        key,
-        cfg.shipment_ttl_threshold,
-        cfg.shipment_ttl_extension,
-    );
+    crate::audit::extend_audit_key_ttl(env, key);
 }
 
 /// Persist the admin-selected circuit breaker configuration.

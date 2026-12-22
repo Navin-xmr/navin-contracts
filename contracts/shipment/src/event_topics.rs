@@ -202,6 +202,9 @@ pub const AUDIT_CARRIER_SUSPENDED: &str = "audit_carrier_suspended";
 /// Emitted when an audit-log entry records a carrier reactivation.
 pub const AUDIT_CARRIER_REACTIVATED: &str = "audit_carrier_reactivated";
 
+/// Emitted when audit entries are cleaned up by admin (cleanup_audit_logs).
+pub const AUDIT_CLEANUP: &str = "audit_cleanup";
+
 // ── Carrier handoff ───────────────────────────────────────────────────────────
 
 /// Emitted when a shipment is handed off to a new carrier.
@@ -367,6 +370,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     AUDIT_COMPANY_REACTIVATED,
     AUDIT_CARRIER_SUSPENDED,
     AUDIT_CARRIER_REACTIVATED,
+    AUDIT_CLEANUP,
     CARRIER_HANDOFF,
     SHIPMENT_DEPENDENCY_ADDED,
     NOTIFICATION,
@@ -434,6 +438,25 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (PROPOSAL_CREATED, HASH_DOMAIN_ADMIN),
     (CONFIG_UPDATED, HASH_DOMAIN_ADMIN),
     (QUOTA_SET, HASH_DOMAIN_ADMIN),
+    // Whitelist / multisig / proposals (RBAC and admin domains)
+    (WHITELIST_ADDED, HASH_DOMAIN_RBAC),
+    (WHITELIST_REMOVED, HASH_DOMAIN_RBAC),
+    (MULTISIG_INITIALIZED, HASH_DOMAIN_ADMIN),
+    (PROPOSAL_APPROVED, HASH_DOMAIN_ADMIN),
+    (PROPOSAL_EXECUTED, HASH_DOMAIN_ADMIN),
+    // Audit cleanup and audit trail events (admin domain)
+    (AUDIT_CLEANUP, HASH_DOMAIN_ADMIN),
+    (AUDIT_ROLE_ASSIGNED, HASH_DOMAIN_ADMIN),
+    (AUDIT_ROLE_REVOKED, HASH_DOMAIN_ADMIN),
+    (AUDIT_ROLE_SUSPENDED, HASH_DOMAIN_ADMIN),
+    (AUDIT_ROLE_REACTIVATED, HASH_DOMAIN_ADMIN),
+    (AUDIT_ADMIN_TRANSFERRED, HASH_DOMAIN_ADMIN),
+    (AUDIT_CARRIER_WHITELISTED, HASH_DOMAIN_ADMIN),
+    (AUDIT_CARRIER_UNWHITELISTED, HASH_DOMAIN_ADMIN),
+    (AUDIT_COMPANY_SUSPENDED, HASH_DOMAIN_ADMIN),
+    (AUDIT_COMPANY_REACTIVATED, HASH_DOMAIN_ADMIN),
+    (AUDIT_CARRIER_SUSPENDED, HASH_DOMAIN_ADMIN),
+    (AUDIT_CARRIER_REACTIVATED, HASH_DOMAIN_ADMIN),
     // RBAC
     (ROLE_REVOKED, HASH_DOMAIN_RBAC),
     (ROLE_CHANGED, HASH_DOMAIN_RBAC),
