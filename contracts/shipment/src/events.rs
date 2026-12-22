@@ -52,7 +52,9 @@
 //!   `emit_contract_paused`, `emit_contract_unpaused`,
 //!   `emit_shipment_limit_updated`, `emit_company_limit_updated`,
 //!   `emit_config_updated`, `emit_proposal_digest`, `emit_quota_set`,
-//!   `emit_fee_config_updated`.
+//!   `emit_fee_config_updated`, `emit_circuit_breaker_opened`,
+//!   `emit_circuit_breaker_reset`.
+//! - **Archival:** `emit_shipment_archived`.
 //! - **RBAC:** `emit_role_revoked`, `emit_role_changed`.
 //! - **Notifications:** `emit_notification`.
 //!
@@ -1216,6 +1218,7 @@ pub fn emit_evidence_added(
     submitted_by: &Address,
     index: u32,
     evidence_hash: &BytesN<32>,
+    timestamp: u64,
 ) {
     env.events().publish(
         (Symbol::new(env, crate::event_topics::EVIDENCE_ADDED),),
@@ -1224,6 +1227,7 @@ pub fn emit_evidence_added(
             submitted_by.clone(),
             index,
             evidence_hash.clone(),
+            timestamp,
         ),
     );
 }
@@ -1247,9 +1251,41 @@ pub fn emit_metadata_updated(
     );
 }
 
+/// Emits a `shipment_archived` event when a terminal shipment is moved to
+/// temporary (archive) storage by `archive_shipment`.
+///
+/// Payload: `(shipment_id, timestamp)`.
+///
+/// See `docs/events.md` for the full payload layout.
 pub fn emit_shipment_archived(env: &Env, shipment_id: u64, timestamp: u64) {
     env.events().publish(
-        (Symbol::new(env, "shipment_archived"),),
+        (Symbol::new(env, crate::event_topics::SHIPMENT_ARCHIVED),),
         (shipment_id, timestamp),
+    );
+}
+
+/// Emits a `circuit_breaker_opened` event when the token-transfer circuit
+/// breaker trips to the open state.
+///
+/// Payload: `(failure_count, timestamp)`.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_circuit_breaker_opened(env: &Env, failure_count: u32) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::CIRCUIT_BREAKER_OPENED),),
+        (failure_count, env.ledger().timestamp()),
+    );
+}
+
+/// Emits a `circuit_breaker_reset` event when an admin manually resets the
+/// circuit breaker to the closed state.
+///
+/// Payload: `(admin, timestamp)`.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_circuit_breaker_reset(env: &Env, admin: &Address) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::CIRCUIT_BREAKER_RESET),),
+        (admin.clone(), env.ledger().timestamp()),
     );
 }

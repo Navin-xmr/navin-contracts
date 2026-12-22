@@ -816,7 +816,7 @@ fn test_orphaned_counters_use_live_dispute_key_evidence_count() {
             .remove(&DisputeKey::EvidenceCount(shipment_id));
         env.storage()
             .persistent()
-            .remove(&DisputeKey::Evidence(shipment_id, 0));
+            .remove(&DisputeKey::EvidenceRecord(shipment_id, 0));
         assert!(!crate::diagnostics::has_orphaned_counters(
             &env,
             shipment_id
@@ -970,6 +970,7 @@ fn test_archive_cleans_escrow_and_evidence_keys_for_health_check() {
         assert!(!crate::diagnostics::has_orphaned_counters(&env, shipment_id2));
         assert_eq!(crate::storage::get_evidence_count(&env, shipment_id2), 0);
         assert!(!env.storage().persistent().has(&crate::types::DisputeKey::Evidence(shipment_id2, 0)));
+        assert!(!env.storage().persistent().has(&crate::types::DisputeKey::EvidenceRecord(shipment_id2, 0)));
         let health = crate::diagnostics::run_system_health_check(&env);
         assert!(!health.storage_inconsistencies.contains(shipment_id2));
         assert!(health.anomalous_shipment_ids.is_empty());

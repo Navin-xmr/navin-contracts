@@ -226,6 +226,20 @@ pub const NOTIFICATION: &str = "notification";
 /// Emitted when dispute evidence is appended (append-only).
 pub const EVIDENCE_ADDED: &str = "evidence_added";
 
+// ── Archival ─────────────────────────────────────────────────────────────────
+
+/// Emitted when a terminal shipment is moved to temporary (archive) storage
+/// by `archive_shipment`.
+pub const SHIPMENT_ARCHIVED: &str = "shipment_archived";
+
+// ── Circuit breaker ──────────────────────────────────────────────────────────
+
+/// Emitted when the token-transfer circuit breaker trips to the open state.
+pub const CIRCUIT_BREAKER_OPENED: &str = "circuit_breaker_opened";
+
+/// Emitted when an admin manually resets the circuit breaker to closed.
+pub const CIRCUIT_BREAKER_RESET: &str = "circuit_breaker_reset";
+
 // ── Hash domain-separation prefixes by event family ──────────────────────────
 //
 // These `u8` tags are prepended to every idempotency-key hash input to
@@ -387,6 +401,9 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     CONFIG_UPDATED,
     QUOTA_SET,
     METADATA_UPDATED,
+    SHIPMENT_ARCHIVED,
+    CIRCUIT_BREAKER_OPENED,
+    CIRCUIT_BREAKER_RESET,
 ];
 
 /// Topics whose hash domain is *not* the shipment default, paired with the
@@ -438,6 +455,8 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (PROPOSAL_CREATED, HASH_DOMAIN_ADMIN),
     (CONFIG_UPDATED, HASH_DOMAIN_ADMIN),
     (QUOTA_SET, HASH_DOMAIN_ADMIN),
+    (CIRCUIT_BREAKER_OPENED, HASH_DOMAIN_ADMIN),
+    (CIRCUIT_BREAKER_RESET, HASH_DOMAIN_ADMIN),
     // Whitelist / multisig / proposals (RBAC and admin domains)
     (WHITELIST_ADDED, HASH_DOMAIN_RBAC),
     (WHITELIST_REMOVED, HASH_DOMAIN_RBAC),
@@ -484,8 +503,11 @@ pub fn hash_domain_for_symbol(env: &soroban_sdk::Env, event_type: &soroban_sdk::
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use alloc::format;
+    use alloc::string::ToString;
 
     #[test]
     fn every_event_topic_has_a_shipment_documentation_heading() {
@@ -604,6 +626,9 @@ mod tests {
             "proposal_digest",
             "config_updated",
             "quota_set",
+            "shipment_archived",
+            "circuit_breaker_opened",
+            "circuit_breaker_reset",
         ];
         assert_eq!(
             ALL_TOPICS.len(),
@@ -669,6 +694,102 @@ mod tests {
                 topic
             );
         }
+    }
+
+    #[test]
+    fn circuit_breaker_topics_use_admin_hash_domain() {
+        let env = soroban_sdk::Env::default();
+        for topic in [CIRCUIT_BREAKER_OPENED, CIRCUIT_BREAKER_RESET] {
+            assert_eq!(
+                hash_domain_for_symbol(&env, &soroban_sdk::Symbol::new(&env, topic)),
+                HASH_DOMAIN_ADMIN,
+                "'{}' must hash under the admin domain",
+                topic
+            );
+        }
+    }
+
+    /// Returns the part of `source` before its inline `#[cfg(test)] mod … {`
+    /// block, so test-only code is not scanned.
+    fn strip_inline_test_module(source: &str) -> &str {
+        let mut search_from = 0;
+        while let Some(pos) = source[search_from..].find("#[cfg(test)]") {
+            let start = search_from + pos;
+            let after = source[start + "#[cfg(test)]".len()..].trim_start();
+            let line = after.lines().next().unwrap_or("");
+            if line.starts_with("mod ") && line.trim_end().ends_with('{') {
+                return &source[..start];
+            }
+            search_from = start + "#[cfg(test)]".len();
+        }
+        source
+    }
+
+    /// Returns the topic tuple of every `.publish(` call in `source`, with
+    /// whitespace removed.
+    fn published_topic_tuples(source: &str) -> alloc::vec::Vec<alloc::string::String> {
+        let compact: alloc::string::String =
+            source.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut topics = alloc::vec::Vec::new();
+        let mut rest = compact.as_str();
+        while let Some(pos) = rest.find(".publish((") {
+            let tuple = &rest[pos + ".publish(".len()..];
+            let mut depth = 0usize;
+            let mut end = tuple.len();
+            for (i, c) in tuple.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            topics.push(alloc::string::String::from(&tuple[..end]));
+            rest = &tuple[end..];
+        }
+        topics
+    }
+
+    /// Every event topic in non-test source must come from a constant in this
+    /// file, never from a string literal passed to `Symbol::new` or
+    /// `symbol_short!`, so the guard tests above see every topic.
+    #[test]
+    fn no_string_literal_event_topics_in_non_test_source() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut scanned = 0;
+        for entry in std::fs::read_dir(&src_dir).expect("read src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if name.starts_with("test") || name.contains("_test") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read source file");
+            scanned += 1;
+            for topic in published_topic_tuples(strip_inline_test_module(&source)) {
+                let literal_symbol = topic
+                    .split("Symbol::new(")
+                    .skip(1)
+                    .any(|args| args.split(')').next().unwrap_or("").contains('"'));
+                assert!(
+                    !literal_symbol && !topic.contains("symbol_short!(\""),
+                    "{name} publishes an event with a string-literal topic: {topic}. \
+                     Add a constant to event_topics.rs instead."
+                );
+            }
+        }
+        assert!(scanned > 0, "no source files were scanned");
     }
 
     /// Verifies that every hash domain-separation prefix has a unique `u8` value.

@@ -20,6 +20,7 @@
    - [delivery_success](#delivery_success)
    - [shipment_cancelled](#shipment_cancelled)
    - [shipment_expired](#shipment_expired)
+   - [shipment_archived](#shipment_archived)
 5. [Escrow Events](#escrow-events)
    - [escrow_deposited](#escrow_deposited)
    - [escrow_released](#escrow_released)
@@ -65,6 +66,8 @@
    - [init](#init)
    - [set_limit](#set_limit)
    - [set_cmp_limit](#set_cmp_limit)
+   - [circuit_breaker_opened](#circuit_breaker_opened)
+   - [circuit_breaker_reset](#circuit_breaker_reset)
 9. [RBAC and Audit Events](#rbac-and-audit-events)
    - [role_revoked](#role_revoked)
    - [role_changed](#role_changed)
@@ -235,10 +238,11 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `milestone_recorded`   | Lifecycle | `record_milestone`, `carrier_handoff`                                         |
 | `delivery_success`     | Lifecycle | `confirm_delivery`                                                            |
 | `shipment_cancelled`   | Lifecycle | `cancel_shipment`, `refund_escrow` (when it moves a `Created` shipment to `Cancelled`) |
-| `shipment_expired`     | Lifecycle | `expire_shipment`                                                             |
+| `shipment_expired`     | Lifecycle | `check_deadline`                                                              |
+| `shipment_archived`    | Lifecycle | `archive_shipment`                                                            |
 | `escrow_deposited`     | Escrow    | `deposit_escrow`                                                              |
 | `escrow_released`      | Escrow    | `confirm_delivery`, `cancel_shipment`, `resolve_dispute`, `multi_sig_execute` |
-| `escrow_refunded`      | Escrow    | `cancel_shipment`, `resolve_dispute`, `expire_shipment`, `multi_sig_execute`  |
+| `escrow_refunded`      | Escrow    | `cancel_shipment`, `resolve_dispute`, `check_deadline`, `multi_sig_execute`   |
 | `proof_mint_failed`    | Escrow    | Final settlement — see [proof_mint_failed](#proof_mint_failed)                |
 | `carrier_handoff`      | Carrier   | `carrier_handoff`                                                             |
 | `shipment_dependency_added` | Lifecycle | `add_shipment_dependency`                                                |
@@ -264,6 +268,8 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `init`                 | Admin     | `initialize`                                                                  |
 | `set_limit`            | Admin     | `set_shipment_limit`                                                          |
 | `set_cmp_limit`        | Admin     | `set_company_shipment_limit`                                                  |
+| `circuit_breaker_opened` | Admin   | `trip_circuit_breaker`; any escrow token transfer whose failure reaches the breaker threshold |
+| `circuit_breaker_reset` | Admin    | `reset_circuit_breaker`                                                       |
 | `milestone_payment_released` | Escrow | `record_milestone`, `record_milestones_batch`, `release_milestone_payment` |
 | `platform_fee_collected` | Escrow  | `deposit_escrow`                                                               |
 | `escrow_frozen`        | Escrow    | `update_status`, `raise_dispute`                                               |
@@ -296,7 +302,7 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `ms_init`              | Multisig  | `init_multisig`                                                                |
 | `approve`              | Multisig  | `approve_action`                                                               |
 | `executed`             | Multisig  | `execute_proposal`                                                             |
-| `notification`         | System    | Multiple — see [notification](#notification)                                  |
+| `notification`         | System    | Multiple — see the [emission map](#notification-emission-map)                 |
 
 ---
 
@@ -436,7 +442,7 @@ Emitted when a company or admin cancels a shipment.
 
 **Backend action:** Mark shipment as cancelled; refund any escrowed funds to the company.
 
-**Co-emitted events:** `escrow_refunded` (if escrow was held).
+**Co-emitted events:** `escrow_refunded` (if escrow was held). `cancel_shipment` also emits a `StatusChanged` `notification` carrying `reason_hash` to the receiver and the carrier, whether or not escrow was held.
 
 ---
 
@@ -458,7 +464,24 @@ Emitted when a shipment misses its deadline and is auto-cancelled via the `check
 
 **Backend action:** Mark shipment expired/cancelled; trigger refund flow.
 
-**Co-emitted events:** `escrow_refunded` (if escrow was held) and `shipment_cancelled`.
+**Co-emitted events:** `escrow_refunded` (if escrow was held), `shipment_cancelled`, and a `StatusChanged` `notification` (zero hash) to the sender and the carrier.
+
+---
+
+### `shipment_archived`
+
+Emitted when a terminal (finalized `Delivered` or `Cancelled`) shipment is moved from persistent to temporary storage.
+
+**Topic:** `"shipment_archived"`
+**Emitted by:** `archive_shipment`
+**Caller role:** Admin
+
+| #   | Field         | Soroban Type | Description                                 |
+| --- | ------------- | ------------ | ------------------------------------------- |
+| 1   | `shipment_id` | `u64`        | Archived shipment identifier                |
+| 2   | `timestamp`   | `u64`        | Ledger timestamp (Unix seconds) at archival |
+
+**Backend action:** Mark the shipment as archived; reads now come from temporary storage until its TTL lapses, so keep the indexed copy as the long-term record.
 
 ---
 
@@ -943,12 +966,15 @@ Emitted when a party submits evidence in support of their dispute position.
 **Topic:** `"evidence_added"`
 **Emitted by:** `add_dispute_evidence`
 
-| #   | Field           | Soroban Type | Description                               |
-| --- | --------------- | ------------ | ----------------------------------------- |
-| 1   | `shipment_id`   | `u64`        | Shipment under dispute                    |
-| 2   | `submitter`     | `Address`    | Party that submitted the evidence         |
-| 3   | `evidence_hash` | `BytesN<32>` | SHA-256 of the evidence document          |
-| 4   | `timestamp`     | `u64`        | Ledger timestamp (Unix seconds) submitted |
+| #   | Field           | Soroban Type | Description                                     |
+| --- | --------------- | ------------ | ----------------------------------------------- |
+| 1   | `shipment_id`   | `u64`        | Shipment under dispute                          |
+| 2   | `submitter`     | `Address`    | Party that submitted the evidence               |
+| 3   | `index`         | `u32`        | Zero-based index the evidence was stored at     |
+| 4   | `evidence_hash` | `BytesN<32>` | SHA-256 of the evidence document                |
+| 5   | `timestamp`     | `u64`        | Ledger timestamp (Unix seconds) at submission   |
+
+The same submitter and timestamp are stored on-chain as an `EvidenceRecord { hash, submitter, timestamp }` and can be read in pages with `get_dispute_evidence_records(shipment_id, offset, limit)` (at most `MAX_BATCH_QUERY_SIZE` records per call, in submission order). Entries stored before records were introduced read back with `submitter: None` and `timestamp: 0`.
 
 **Backend action:** Append to the shipment's evidence chain; update dispute timeline.
 
@@ -1074,6 +1100,8 @@ Emitted when an admin force-cancels a shipment.
 | 6   | `amount`      | `i128`       | Escrow amount being handled              |
 
 **Backend action:** Cancel shipment and log admin override; audit trail record created.
+
+**Co-emitted events:** `shipment_cancelled`, `escrow_refunded` (if escrow was held), and a `StatusChanged` `notification` carrying the reason hash to the sender, the receiver and the carrier.
 
 ---
 
@@ -1257,6 +1285,40 @@ Emitted when a per-company shipment limit is updated.
 
 ---
 
+### `circuit_breaker_opened`
+
+Emitted when the token-transfer circuit breaker trips to the open state, either because consecutive token transfer failures reached the configured threshold or because an admin tripped it manually. While open, escrow token transfers are rejected until the recovery timeout elapses or an admin resets the breaker.
+
+**Topic:** `"circuit_breaker_opened"`
+**Emitted by:** `trip_circuit_breaker` (admin manual trip); any escrow token transfer whose failure brings the consecutive-failure count to the threshold (automatic trip)
+**Hash domain:** `compute_idempotency_key` resolves this topic to the admin domain (`0x06`)
+
+| #   | Field           | Soroban Type | Description                                            |
+| --- | --------------- | ------------ | ------------------------------------------------------ |
+| 1   | `failure_count` | `u32`        | Consecutive failures recorded when the breaker tripped |
+| 2   | `timestamp`     | `u64`        | Ledger timestamp (Unix seconds) at the trip            |
+
+**Backend action:** Alert operators; pause UI flows that move escrow funds until the breaker closes.
+
+---
+
+### `circuit_breaker_reset`
+
+Emitted when an admin manually resets the circuit breaker to the closed state.
+
+**Topic:** `"circuit_breaker_reset"`
+**Emitted by:** `reset_circuit_breaker`
+**Hash domain:** `compute_idempotency_key` resolves this topic to the admin domain (`0x06`)
+
+| #   | Field       | Soroban Type | Description                                 |
+| --- | ----------- | ------------ | ------------------------------------------- |
+| 1   | `admin`     | `Address`    | Admin that reset the breaker                |
+| 2   | `timestamp` | `u64`        | Ledger timestamp (Unix seconds) at reset    |
+
+**Backend action:** Clear the operator alert; resume escrow flows.
+
+---
+
 ## RBAC and Audit Events
 
 (Abbreviated for brevity; see events.rs for full details.)
@@ -1310,6 +1372,26 @@ Emitted whenever a shipment event impacts a party (sender, receiver, carrier, ad
 | `DisputeResolved`     | Sender, Receiver, Carrier                  |
 | `DeadlineApproaching` | Sender, Carrier                            |
 | `CarrierHandoff`      | Sender, Receiver, Old Carrier, New Carrier |
+
+#### Notification emission map
+
+Which contract functions emit `notification`, with what type, and to whom:
+
+| Function                                       | Notification Type     | Recipients                                 |
+| ---------------------------------------------- | --------------------- | ------------------------------------------ |
+| `create_shipment`, `create_shipments_batch`    | `ShipmentCreated`     | Receiver, Carrier                          |
+| `update_status`                                | `StatusChanged`       | Sender, Receiver, Carrier                  |
+| `raise_dispute`, `report_condition_breach`     | `StatusChanged`       | Sender, Receiver, Carrier                  |
+| `confirm_delivery`, `confirm_partial_delivery` | `DeliveryConfirmed`   | Sender, Carrier                            |
+| `release_escrow`                               | `EscrowReleased`      | Sender, Carrier                            |
+| `resolve_dispute`                              | `DisputeResolved`     | Sender, Receiver, Carrier                  |
+| `handoff_shipment`                             | `CarrierHandoff`      | Sender, Receiver, Old Carrier, New Carrier |
+| `cancel_shipment`                              | `StatusChanged`       | Receiver, Carrier                          |
+| `force_cancel_shipment`                        | `StatusChanged`       | Sender, Receiver, Carrier                  |
+| `check_deadline_warning`                       | `DeadlineApproaching` | Sender, Carrier                            |
+| `check_deadline` (expiry auto-cancel)          | `StatusChanged`       | Sender, Carrier                            |
+
+`cancel_shipment` and `force_cancel_shipment` pass the cancellation `reason_hash` as `data_hash`; `check_deadline` passes the zero hash. `cancel_shipment` does not notify the sender because the sender (or the admin acting for them) is the one cancelling; `force_cancel_shipment` is an admin override, so the sender is notified as well. Both emit the same notifications whether or not escrow was held.
 
 **Backend action:** Dispatch to push notification service; email gateway; audit log.
 **Frontend action:** Display real-time alert; refresh shipment status.
@@ -1417,8 +1499,8 @@ Emitted whenever a shipment event impacts a party (sender, receiver, carrier, ad
    │                   │ ✓ shipment_expired  │                    │                    │
    │                   │ ✓ shipment_cancelled│                    │                    │
    │                   │ ✓ escrow_refunded   │                    │                    │
-   │                   │ ✓ notifications     │                    │                    │
-   │                   ├────────────────────▶│                    │                    │
+   │ ✓ notification (sender)                 │                    │                    │
+   │◀──────────────────┤                     │                    │                    │
    │                   │ ✓ notification (carrier) │               │                    │
    │                   ├─────────────────────────────────────────▶│                    │
 ```

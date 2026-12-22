@@ -1283,3 +1283,104 @@ fn test_escrow_event_statuses_unchanged_for_created_and_cancelled_paths() {
         "escrow_refunded must report Cancelled after refund_escrow"
     );
 }
+
+// ── #1466: cancellation notifications ────────────────────────────────────────
+//
+// `cancel_shipment` notifies the receiver and carrier; `force_cancel_shipment`
+// also notifies the sender. Each notification is `StatusChanged` and carries
+// the cancellation `reason_hash`.
+
+/// Recipients of every `StatusChanged` notification for `shipment_id` that
+/// carries `reason_hash`, in emission order.
+fn status_changed_recipients(
+    env: &Env,
+    shipment_id: u64,
+    reason_hash: &BytesN<32>,
+) -> std::vec::Vec<Address> {
+    let mut recipients = std::vec::Vec::new();
+    for (_contract, t, data) in env.events().all().into_iter() {
+        let Some(sym) = t.get(0).and_then(|v| Symbol::try_from_val(env, &v).ok()) else {
+            continue;
+        };
+        if sym != Symbol::new(env, crate::event_topics::NOTIFICATION) {
+            continue;
+        }
+        let payload = soroban_sdk::Vec::<soroban_sdk::Val>::try_from_val(env, &data)
+            .expect("notification payload must be a tuple");
+        let recipient: Address = payload.get(0).unwrap().try_into_val(env).unwrap();
+        let kind: crate::types::NotificationType =
+            payload.get(1).unwrap().try_into_val(env).unwrap();
+        let id: u64 = payload.get(2).unwrap().try_into_val(env).unwrap();
+        let hash: BytesN<32> = payload.get(3).unwrap().try_into_val(env).unwrap();
+        if kind == crate::types::NotificationType::StatusChanged
+            && id == shipment_id
+            && hash == *reason_hash
+        {
+            recipients.push(recipient);
+        }
+    }
+    recipients
+}
+
+fn assert_cancel_notifies_receiver_and_carrier(with_escrow: bool) {
+    let (env, client, _admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[70u8; 32]);
+    let reason_hash = BytesN::from_array(&env, &[71u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    if with_escrow {
+        client.deposit_escrow(&company, &id, &1_000i128);
+    }
+    client.cancel_shipment(&company, &id, &reason_hash);
+
+    let recipients = status_changed_recipients(&env, id, &reason_hash);
+    assert_eq!(
+        recipients,
+        std::vec![receiver, carrier],
+        "cancel_shipment (escrow: {with_escrow}) must notify exactly the receiver and the carrier"
+    );
+}
+
+#[test]
+fn test_cancel_shipment_without_escrow_notifies_receiver_and_carrier() {
+    assert_cancel_notifies_receiver_and_carrier(false);
+}
+
+#[test]
+fn test_cancel_shipment_with_escrow_notifies_receiver_and_carrier() {
+    assert_cancel_notifies_receiver_and_carrier(true);
+}
+
+#[test]
+fn test_force_cancel_shipment_notifies_sender_receiver_and_carrier() {
+    let (env, client, admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[72u8; 32]);
+    let reason_hash = BytesN::from_array(&env, &[73u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &id, &1_000i128);
+    client.force_cancel_shipment(&admin, &id, &reason_hash);
+
+    let recipients = status_changed_recipients(&env, id, &reason_hash);
+    assert_eq!(
+        recipients,
+        std::vec![company, receiver, carrier],
+        "force_cancel_shipment must notify the sender, receiver and carrier"
+    );
+}
