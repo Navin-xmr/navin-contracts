@@ -528,6 +528,12 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             NoRetry,
             "Settlement ID does not exist.",
         ),
+        NavinError::ProposalCancelled => (
+            80,
+            InvalidState,
+            NoRetry,
+            "Proposal has been cancelled and can no longer be approved or executed.",
+        ),
     };
 
     ContractErrorInfo {
@@ -618,6 +624,7 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::NftMintFailed => symbol_short!("nft_mint"),
         NavinError::NftConfigurationFailed => symbol_short!("nft_cfg"),
         NavinError::SettlementNotFound => symbol_short!("settle"),
+        NavinError::ProposalCancelled => symbol_short!("cancelled"),
     }
 }
 
@@ -706,6 +713,7 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         77 => error_info(NavinError::NftMintFailed),
         78 => error_info(NavinError::NftConfigurationFailed),
         79 => error_info(NavinError::SettlementNotFound),
+        80 => error_info(NavinError::ProposalCancelled),
         _ => ContractErrorInfo {
             code,
             category: ErrorCategory::InvalidInput,
@@ -969,6 +977,7 @@ mod tests {
             NavinError::NftMintFailed,
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
+            NavinError::ProposalCancelled,
         ];
 
         for error in errors {

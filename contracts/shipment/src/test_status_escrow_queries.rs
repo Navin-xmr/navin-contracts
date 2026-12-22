@@ -289,6 +289,149 @@ fn test_report_geofence_event_non_existent_shipment() {
     client.report_geofence_event(&carrier, &999, &GeofenceEvent::ZoneEntry, &event_hash);
 }
 
+#[test]
+fn test_report_geofence_event_cap_and_shipment_independence() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let event_hash = BytesN::from_array(&env, &[2u8; 32]);
+    let deadline = env.ledger().timestamp() + 86_400;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_a = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    let shipment_b = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(&env, &[3u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+
+    // Reports up to MAX_GEOFENCE_EVENTS_PER_SHIPMENT succeed.
+    for _ in 0..crate::types::MAX_GEOFENCE_EVENTS_PER_SHIPMENT {
+        client.report_geofence_event(
+            &carrier,
+            &shipment_a,
+            &GeofenceEvent::ZoneEntry,
+            &event_hash,
+        );
+    }
+
+    // The next report on shipment_a returns GeofenceLimitExceeded.
+    let overflow = client.try_report_geofence_event(
+        &carrier,
+        &shipment_a,
+        &GeofenceEvent::ZoneExit,
+        &event_hash,
+    );
+    assert_eq!(overflow, Err(Ok(crate::NavinError::GeofenceLimitExceeded)));
+
+    // Count does not reset across status changes while the shipment is alive.
+    client.update_status(
+        &carrier,
+        &shipment_a,
+        &crate::ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[4u8; 32]),
+    );
+    let still_capped = client.try_report_geofence_event(
+        &carrier,
+        &shipment_a,
+        &GeofenceEvent::RouteDeviation,
+        &event_hash,
+    );
+    assert_eq!(
+        still_capped,
+        Err(Ok(crate::NavinError::GeofenceLimitExceeded))
+    );
+
+    // Limits are independent between shipments: shipment_b is unaffected.
+    client.report_geofence_event(
+        &carrier,
+        &shipment_b,
+        &GeofenceEvent::ZoneEntry,
+        &event_hash,
+    );
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_geofence_event_count(&env, shipment_a),
+            crate::types::MAX_GEOFENCE_EVENTS_PER_SHIPMENT
+        );
+        assert_eq!(
+            crate::storage::get_geofence_event_count(&env, shipment_b),
+            1
+        );
+    });
+}
+
+#[test]
+fn test_archive_shipment_removes_geofence_event_counter() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[10u8; 32]);
+    let event_hash = BytesN::from_array(&env, &[20u8; 32]);
+    let deadline = env.ledger().timestamp() + 86_400;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+
+    client.report_geofence_event(
+        &carrier,
+        &shipment_id,
+        &GeofenceEvent::ZoneEntry,
+        &event_hash,
+    );
+    env.as_contract(&client.address, || {
+        assert!(env
+            .storage()
+            .persistent()
+            .has(&crate::types::GeofenceKey::GeofenceEventCount(shipment_id)));
+    });
+
+    // Move shipment to a terminal state (Cancelled) and archive it.
+    client.cancel_shipment(
+        &company,
+        &shipment_id,
+        &BytesN::from_array(&env, &[30u8; 32]),
+    );
+    client.archive_shipment(&admin, &shipment_id);
+
+    env.as_contract(&client.address, || {
+        assert!(
+            !env.storage()
+                .persistent()
+                .has(&crate::types::GeofenceKey::GeofenceEventCount(shipment_id)),
+            "archiving a shipment must remove its GeofenceEventCount entry"
+        );
+    });
+}
+
 // ETA Update Tests
 
 #[test]

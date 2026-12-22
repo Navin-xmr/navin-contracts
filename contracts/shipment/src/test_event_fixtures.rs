@@ -111,6 +111,20 @@ fn find_event_data(env: &Env, topic: &str) -> Option<soroban_sdk::Vec<soroban_sd
     None
 }
 
+/// Count how many events match `topic`.
+fn count_events(env: &Env, topic: &str) -> usize {
+    env.events()
+        .all()
+        .into_iter()
+        .filter(|(_contract, t, _data)| {
+            t.get(0)
+                .and_then(|v| Symbol::try_from_val(env, &v).ok())
+                .map(|sym| sym == Symbol::new(env, topic))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
 // ── #299-1: shipment_created payload shape ────────────────────────────────────
 //
 // Expected tuple: (shipment_id, status, data_hash, timestamp, actor)
@@ -867,9 +881,6 @@ fn test_snapshot_company_suspension_event_payload() {
     assert!(event_timestamp > 0, "event timestamp must be non-zero");
 }
 
-#[test]
-fn test_snapshot_coverage_lifecycle_events() {}
-
 // ── #686: shipment_cancelled emitted from refund_escrow ──────────────────────
 #[test]
 fn test_refund_escrow_emits_both_escrow_refunded_and_shipment_cancelled() {
@@ -900,6 +911,67 @@ fn test_refund_escrow_emits_both_escrow_refunded_and_shipment_cancelled() {
     );
     let event_shipment_id: u64 = refunded_payload.get(0).unwrap().try_into_val(&env).unwrap();
     assert_eq!(event_shipment_id, id);
+
+    let cancelled = find_event_data(&env, crate::event_topics::SHIPMENT_CANCELLED);
+    assert!(
+        cancelled.is_some(),
+        "shipment_cancelled must be emitted when refund_escrow moves a Created shipment to Cancelled"
+    );
+    let cancelled_shipment_id: u64 = cancelled
+        .unwrap()
+        .get(0)
+        .unwrap()
+        .try_into_val(&env)
+        .unwrap();
+    assert_eq!(cancelled_shipment_id, id);
+}
+
+/// Regression test for #1373: refunding an already-cancelled shipment must
+/// emit escrow_refunded only, not a second shipment_cancelled.
+#[test]
+fn test_refund_escrow_on_already_cancelled_shipment_emits_only_escrow_refunded() {
+    let (env, client, company_admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[22u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &id, &1_000i128);
+
+    // Force the shipment directly into Cancelled-with-escrow-still-held,
+    // bypassing the normal cancel_shipment/settle_escrow path (which always
+    // zeroes the escrow and finalizes in the same call, making this state
+    // unreachable through the public API). This mirrors how an admin-side
+    // bug or a future code path could leave a shipment in this state, which
+    // is exactly the edge case the "already Cancelled" branch guards.
+    env.as_contract(&client.address, || {
+        let mut shipment = crate::storage::get_shipment(&env, id).unwrap();
+        shipment.status = crate::types::ShipmentStatus::Cancelled;
+        crate::storage::set_shipment(&env, &shipment);
+    });
+    assert_eq!(
+        client.get_shipment(&id).status,
+        crate::types::ShipmentStatus::Cancelled
+    );
+    assert_eq!(client.get_shipment(&id).escrow_amount, 1_000i128);
+
+    client.refund_escrow(&company, &id);
+
+    let refunded = find_event_data(&env, crate::event_topics::ESCROW_REFUNDED);
+    assert!(refunded.is_some(), "escrow_refunded event must be emitted");
+
+    let cancelled_events = count_events(&env, crate::event_topics::SHIPMENT_CANCELLED);
+    assert_eq!(
+        cancelled_events, 0,
+        "refunding an already-cancelled shipment must not emit shipment_cancelled"
+    );
+    let _ = company_admin;
 }
 
 // ── #687: shipment_cancelled emitted from resolve_dispute's RefundToCompany ───

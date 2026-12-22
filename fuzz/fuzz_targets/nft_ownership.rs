@@ -129,7 +129,7 @@ fuzz_target!(|data: &[u8]| {
             }
             3 => {
                 if matches!(
-                    client.try_transfer_from(operator, from, to, &token_id),
+                    client.try_transfer_from(operator, from, to, &token_id, &Vec::new(&env)),
                     Ok(Ok(()))
                 ) && from != to
                 {

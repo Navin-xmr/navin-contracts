@@ -20,7 +20,8 @@ pub enum TokenError {
     Overflow = 10,
     /// Empty token name or symbol supplied to initialize().
     InvalidMetadata = 11,
-    /// Batch input exceeds the maximum supported number of entries.
+    /// Batch input exceeds the maximum supported number of entries
+    /// (`MAX_BATCH_SIZE`).
     BatchTooLarge = 12,
 }
 
