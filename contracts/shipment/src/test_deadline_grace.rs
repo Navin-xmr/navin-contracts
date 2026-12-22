@@ -441,6 +441,59 @@ mod tests {
         );
     }
 
+    // ── check_deadline on a finalized PartiallyRefunded shipment ──────────────
+
+    /// Regression test for #1368: a shipment settled via
+    /// `DisputeResolution::PartialRefund` ends up `PartiallyRefunded`,
+    /// `finalized = true`, with zero escrow. Once its deadline (plus grace)
+    /// passes, `check_deadline` must reject the call instead of
+    /// re-cancelling an already-finalized shipment, which previously
+    /// overwrote its status, double-decremented the company's active
+    /// shipment count, and emitted false cancellation/expiry events.
+    #[test]
+    fn check_deadline_on_finalized_partially_refunded_shipment_returns_finalized() {
+        use crate::NavinError;
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1000;
+        let id = create_with_deadline(&env, &client, &admin, 0x09, deadline);
+
+        let shipment = client.get_shipment(&id);
+        let company = shipment.sender.clone();
+        let escrow_amount: i128 = 5000;
+        let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+
+        client.deposit_escrow(&company, &id, &escrow_amount);
+        client.raise_dispute(&company, &id, &reason_hash);
+        client.resolve_dispute(
+            &admin,
+            &id,
+            &crate::types::DisputeResolution::PartialRefund,
+            &reason_hash,
+        );
+
+        let shipment = client.get_shipment(&id);
+        assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
+        assert_eq!(shipment.finalized, true);
+        assert_eq!(shipment.escrow_amount, 0);
+
+        // Advance past the deadline.
+        test_utils::set_ledger_time(&env, deadline + 500);
+
+        let result = client.try_check_deadline(&id);
+        assert_eq!(
+            result,
+            Err(Ok(NavinError::ShipmentAlreadyCompleted)),
+            "check_deadline on a finalized PartiallyRefunded shipment must return ShipmentAlreadyCompleted"
+        );
+
+        // Status, finalized flag and escrow must be unchanged by the failed call.
+        let shipment = client.get_shipment(&id);
+        assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
+        assert_eq!(shipment.finalized, true);
+        assert_eq!(shipment.escrow_amount, 0);
+    }
+
     // ── check_deadline on non-existent shipment ───────────────────────────────
 
     /// check_deadline on a shipment that has never been created must return

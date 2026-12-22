@@ -232,6 +232,27 @@ pub fn log_admin_transferred(
     Ok(entry_id)
 }
 
+/// Complete an admin transfer to `new_admin`: sets the admin, assigns the
+/// company role, clears any pending single-admin `ProposedAdmin` proposal,
+/// emits the transfer event and writes the audit entry.
+///
+/// Used by both `accept_admin_transfer` and the `TransferAdmin` multisig
+/// action so a multisig-executed transfer can't leave a stale
+/// `ProposedAdmin` behind for an earlier, unrelated proposal to later claim
+/// via `accept_admin_transfer`, and so every transfer path is audited.
+pub fn complete_admin_transfer(env: &Env, new_admin: &Address) -> Result<(), NavinError> {
+    let old_admin = crate::storage::get_admin(env);
+
+    crate::storage::set_admin(env, new_admin);
+    crate::storage::set_company_role(env, new_admin);
+    crate::storage::clear_proposed_admin(env);
+
+    crate::events::emit_admin_transferred(env, &old_admin, new_admin);
+    log_admin_transferred(env, &old_admin, new_admin)?;
+
+    Ok(())
+}
+
 /// Log a carrier whitelist event
 ///
 /// # Arguments

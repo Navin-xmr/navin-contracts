@@ -5654,6 +5654,14 @@ impl NavinShipment {
         Ok(())
     }
 
+    /// Raise a dispute on a shipment. Callable by the sender, receiver, or carrier.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::Unauthorized` - If caller is not sender, receiver, or carrier.
+    /// * `NavinError::CompanySuspended` - If caller is the sender and the company is suspended.
+    /// * `NavinError::CarrierSuspended` - If caller is the carrier and the carrier is suspended.
+    /// * `NavinError::ShipmentAlreadyCompleted` - If shipment is already Cancelled or Disputed.
     pub fn raise_dispute(
         env: Env,
         caller: Address,
@@ -5679,6 +5687,16 @@ impl NavinShipment {
         // Check for suspension if caller is the sender (company)
         if caller == shipment.sender {
             require_active_company(&env, &caller)?;
+        }
+
+        // #1366 — report_condition_breach already required an active carrier
+        // precisely so a suspended carrier couldn't fabricate a breach to
+        // auto-open a dispute and freeze escrow. raise_dispute let a
+        // suspended carrier reach the exact same outcome directly, since it
+        // only checked the sender's suspension state. Apply the same guard
+        // here when the caller is the shipment's carrier.
+        if caller == shipment.carrier {
+            require_active_carrier(&env, &caller)?;
         }
 
         if shipment.status == ShipmentStatus::Cancelled
@@ -5887,6 +5905,8 @@ impl NavinShipment {
     /// * `NavinError::Unauthorized` - If current_carrier is not the assigned carrier.
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     /// * `NavinError::ShipmentAlreadyCompleted` - If shipment is Delivered, Disputed, or Cancelled.
+    /// * `NavinError::InvalidShipmentParticipants` - If new_carrier is the shipment's sender,
+    ///   receiver, or current carrier (handoffs must keep sender/receiver/carrier distinct).
     ///
     /// # Examples
     /// ```rust
@@ -5921,6 +5941,20 @@ impl NavinShipment {
         }
         if storage::is_carrier_suspended(&env, &new_carrier) {
             return Err(NavinError::CarrierSuspended);
+        }
+
+        // #1367 — create_shipment requires sender, receiver and carrier to be
+        // three distinct addresses, but handoff_shipment never re-checked
+        // that invariant against the new carrier. A whitelisted carrier could
+        // be handed a shipment it is also the sender or receiver of, then
+        // confirm its own delivery and collect the escrow as carrier. A
+        // handoff to the current carrier is also rejected: it changes
+        // nothing but still bumps the nonce and emits events.
+        if new_carrier == shipment.sender || new_carrier == shipment.receiver {
+            return Err(NavinError::InvalidShipmentParticipants);
+        }
+        if new_carrier == shipment.carrier {
+            return Err(NavinError::InvalidShipmentParticipants);
         }
 
         // Validate hash before storage
@@ -6244,19 +6278,10 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        let old_admin = storage::get_admin(&env);
-
-        storage::set_admin(&env, &new_admin);
-        storage::clear_proposed_admin(&env);
-
-        // Also update the role for the new admin if it's not already set
-        storage::set_company_role(&env, &new_admin);
-
-        events::emit_admin_transferred(&env, &old_admin, &new_admin);
         // Logged here (not in `transfer_admin`) because the transfer only
         // takes effect once the proposed admin accepts it — logging at
         // proposal time would record transfers that never complete.
-        audit::log_admin_transferred(&env, &old_admin, &new_admin)?;
+        audit::complete_admin_transfer(&env, &new_admin)?;
 
         Ok(())
     }
@@ -6597,7 +6622,129 @@ impl NavinShipment {
     pub fn execute_proposal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        proposals::execute_proposal_internal(&env, proposal_id)
+        Self::execute_proposal_internal(env, proposal_id)
+    }
+
+    /// Internal function to execute a proposal.
+    fn execute_proposal_internal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
+        let mut proposal =
+            storage::get_proposal(&env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
+
+        // Check if proposal has expired
+        let now = env.ledger().timestamp();
+        if now > proposal.expires_at {
+            return Err(NavinError::ProposalExpired);
+        }
+
+        // Check if already executed
+        if proposal.executed {
+            return Err(NavinError::ProposalAlreadyExecuted);
+        }
+
+        // Check if threshold is met
+        let threshold = storage::get_multisig_threshold(&env).unwrap_or(2);
+        if proposal.approvals.len() < threshold {
+            return Err(NavinError::InsufficientApprovals);
+        }
+
+        // Mark as executed
+        proposal.executed = true;
+        storage::set_proposal(&env, &proposal);
+
+        // Execute the action (clone action before matching to avoid move issues)
+        let action = proposal.action.clone();
+        match action {
+            crate::types::AdminAction::Upgrade(wasm_hash) => {
+                let new_version = storage::get_version(&env)
+                    .checked_add(1)
+                    .ok_or(NavinError::CounterOverflow)?;
+
+                storage::set_version(&env, new_version);
+                events::emit_contract_upgraded(&env, &proposal.proposer, &wasm_hash, new_version);
+                env.deployer().update_current_contract_wasm(wasm_hash);
+            }
+            crate::types::AdminAction::TransferAdmin(new_admin) => {
+                audit::complete_admin_transfer(&env, &new_admin)?;
+            }
+            crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {
+                // Reason hash is mandatory and must be non-zero for audit trail.
+                validation::validate_hash(&reason_hash)?;
+
+                let mut shipment =
+                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+
+                // Terminal shipments have already had their status/counters settled.
+                if shipment.status == ShipmentStatus::Delivered
+                    || shipment.status == ShipmentStatus::Cancelled
+                {
+                    return Err(NavinError::ShipmentAlreadyCompleted);
+                }
+
+                let escrow_amount = shipment.escrow_amount;
+                if escrow_amount > 0 {
+                    let destination = shipment.carrier.clone();
+                    settle_escrow(
+                        &env,
+                        &mut shipment,
+                        &destination,
+                        SettlementOperation::Release,
+                        ShipmentStatus::Delivered,
+                    )?;
+                } else {
+                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Delivered)?;
+                }
+
+                // Emit the dedicated force-release event with reason hash for audit trail
+                events::emit_force_released(
+                    &env,
+                    shipment_id,
+                    &proposal.proposer,
+                    &reason_hash,
+                    escrow_amount,
+                );
+            }
+            crate::types::AdminAction::ForceRefund(shipment_id, reason_hash) => {
+                // Reason hash is mandatory and must be non-zero for audit trail.
+                validation::validate_hash(&reason_hash)?;
+
+                let mut shipment =
+                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+
+                // Terminal shipments have already had their status/counters settled.
+                if shipment.status == ShipmentStatus::Delivered
+                    || shipment.status == ShipmentStatus::Cancelled
+                {
+                    return Err(NavinError::ShipmentAlreadyCompleted);
+                }
+
+                let escrow_amount = shipment.escrow_amount;
+                if escrow_amount > 0 {
+                    let destination = shipment.sender.clone();
+                    settle_escrow(
+                        &env,
+                        &mut shipment,
+                        &destination,
+                        SettlementOperation::Refund,
+                        ShipmentStatus::Cancelled,
+                    )?;
+                } else {
+                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Cancelled)?;
+                }
+
+                // Emit the dedicated force-refund event with reason hash for audit trail
+                events::emit_force_refunded(
+                    &env,
+                    shipment_id,
+                    &proposal.proposer,
+                    &reason_hash,
+                    escrow_amount,
+                );
+            }
+        }
+
+        events::emit_proposal_executed(&env, proposal_id, &proposal.action);
+
+        Ok(())
     }
 
     /// Get a proposal by ID.
@@ -6923,11 +7070,8 @@ impl NavinShipment {
             return Err(NavinError::NotExpired);
         }
 
-        match shipment.status {
-            ShipmentStatus::Delivered | ShipmentStatus::Disputed | ShipmentStatus::Cancelled => {
-                return Err(NavinError::ShipmentAlreadyCompleted);
-            }
-            _ => {}
+        if shipment.status.is_terminal() || shipment.status == ShipmentStatus::Disputed {
+            return Err(NavinError::ShipmentAlreadyCompleted);
         }
 
         let escrow_amount = shipment.escrow_amount;
