@@ -4599,7 +4599,7 @@ impl NavinShipment {
             return Err(NavinError::InvalidTimestamp);
         }
 
-        events::emit_eta_updated(&env, shipment_id, eta_timestamp, &data_hash, &carrier);
+        events::emit_eta_updated(&env, shipment_id, shipment.status, eta_timestamp, &data_hash, &carrier);
 
         Ok(())
     }
@@ -6146,6 +6146,7 @@ impl NavinShipment {
         events::emit_handoff_milestone_recorded(
             &env,
             shipment_id,
+            shipment.status,
             &symbol_short!("handoff"),
             &handoff_hash,
             &current_carrier,

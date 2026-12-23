@@ -365,16 +365,18 @@ pub fn emit_milestone_recorded(
 pub fn emit_handoff_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, checkpoint, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
 }
 
 fn publish_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
@@ -383,11 +385,11 @@ fn publish_milestone_recorded(
         (Symbol::new(env, crate::event_topics::MILESTONE_RECORDED),),
         (
             shipment_id,
-            ShipmentStatus::InTransit,
+            status,
             data_hash.clone(),
             env.ledger().timestamp(),
             reporter.clone(),
-            checkpoint.clone(),
+            EVENT_SCHEMA_VERSION,
         ),
     );
 }
@@ -1153,6 +1155,7 @@ pub fn emit_geofence_event(
 pub fn emit_eta_updated(
     env: &Env,
     shipment_id: u64,
+    status: ShipmentStatus,
     new_eta: u64,
     data_hash: &BytesN<32>,
     actor: &Address,
@@ -1161,7 +1164,7 @@ pub fn emit_eta_updated(
         (Symbol::new(env, crate::event_topics::ETA_UPDATED),),
         (
             shipment_id,
-            ShipmentStatus::InTransit,
+            status,
             data_hash.clone(),
             env.ledger().timestamp(),
             actor.clone(),

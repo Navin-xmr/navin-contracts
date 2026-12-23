@@ -169,6 +169,8 @@ pub struct CircuitBreakerTracker {
     pub failure_count: u32,
     /// Timestamp when breaker was opened
     pub opened_at: u64,
+    /// Admin who opened the breaker (recorded by `manual_trip`)
+    pub opened_by: Option<Address>,
     /// Number of requests in HalfOpen state
     pub half_open_requests: u32,
 }
@@ -186,6 +188,7 @@ impl CircuitBreakerTracker {
             state: CircuitBreakerState::Closed,
             failure_count: 0,
             opened_at: 0,
+            opened_by: None,
             half_open_requests: 0,
         }
     }
@@ -403,6 +406,7 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
+    breaker.opened_by = Some(admin.clone());
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
