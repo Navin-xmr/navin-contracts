@@ -414,7 +414,7 @@ Emitted when a carrier reports a transit checkpoint. The full milestone payload 
 | #   | Field         | Soroban Type     | Description                                                   |
 | --- | ------------- | ---------------- | ------------------------------------------------------------- |
 | 1   | `shipment_id` | `u64`            | Shipment this milestone belongs to                            |
-| 2   | `status`      | `ShipmentStatus` | Always `InTransit`                                            |
+| 2   | `status`      | `ShipmentStatus` | Current shipment status at the time of the milestone |
 | 3   | `data_hash`   | `BytesN<32>`     | SHA-256 hash of the full off-chain milestone payload          |
 | 4   | `timestamp`   | `u64`            | Ledger timestamp (Unix seconds) when the milestone was recorded |
 | 5   | `reporter`    | `Address`        | Carrier address that recorded the milestone                   |
@@ -1023,7 +1023,7 @@ shown in its topic.
 | # | Field | Soroban Type | Description |
 |---|---|---|---|
 | 1 | `shipment_id` | `u64` | Shipment whose ETA changed |
-| 2 | `status` | `ShipmentStatus` | Always `InTransit` |
+| 2 | `status` | `ShipmentStatus` | Current shipment status at the time of the update |
 | 3 | `data_hash` | `BytesN<32>` | Hash of the off-chain ETA data |
 | 4 | `timestamp` | `u64` | Ledger timestamp of the update |
 | 5 | `actor` | `Address` | Carrier updating the ETA |
@@ -1140,13 +1140,14 @@ shown in its topic.
 
 | # | Field | Soroban Type | Description |
 |---|---|---|---|
-| 1 | `config_type` | `Symbol` | Always `"circuit_breaker"` |
-| 2 | `failure_threshold` | `u32` | Failures before opening the breaker |
-| 3 | `recovery_timeout` | `u64` | Recovery timeout in seconds |
-| 4 | `half_open_max_requests` | `u32` | Requests allowed while half-open |
-| 5 | `schema_version` | `u32` | Event schema version (`2`) |
-| 6 | `event_counter` | `u32` | Monotonic global event counter |
-| 7 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+| 1 | `admin` | `Address` | Admin that changed the circuit breaker configuration |
+| 2 | `config_type` | `Symbol` | Always `"circuit_breaker"` |
+| 3 | `failure_threshold` | `u32` | Failures before opening the breaker |
+| 4 | `recovery_timeout` | `u64` | Recovery timeout in seconds |
+| 5 | `half_open_max_requests` | `u32` | Requests allowed while half-open |
+| 6 | `schema_version` | `u32` | Event schema version (`2`) |
+| 7 | `event_counter` | `u32` | Monotonic global event counter |
+| 8 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ### `quota_set`
 
@@ -1158,6 +1159,21 @@ shown in its topic.
 | 1 | `company` | `Address` | Company whose quota is configured |
 | 2 | `count` | `u32` | Maximum creations allowed in the window |
 | 3 | `window_start` | `u64` | Configured window duration in seconds |
+
+### `circuit_breaker_opened`
+
+**Topic tuple:** `(Symbol("circuit_breaker_opened"),)`
+**Emitted by:** `trip_circuit_breaker` (via `manual_trip`)
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `failure_count` | `u32` | Current consecutive failure count |
+| 2 | `timestamp` | `u64` | Ledger timestamp when the breaker was opened |
+| 3 | `admin` | `Address` | Admin that opened the breaker |
+
+**Backend action:** Mark the shipment settlement path as halted until reset.
+
+---
 
 ### `role_revoked`
 
@@ -1214,20 +1230,52 @@ shown in its topic.
 **Topic tuple:** `(Symbol("audit_role_assigned"),)`
 **Emitted by:** `add_company`, `add_carrier`, `add_guardian`, `add_operator`
 
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the assignment |
+| 3 | `target` | `Address` | Address that received the role |
+| 4 | `role` | `Role` | Role that was assigned |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the assignment |
+
 ### `audit_role_revoked`
 
 **Topic tuple:** `(Symbol("audit_role_revoked"),)`
 **Emitted by:** `revoke_role`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the revocation |
+| 3 | `target` | `Address` | Address that lost the role |
+| 4 | `role` | `Role` | Role that was revoked |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the revocation |
 
 ### `audit_role_suspended`
 
 **Topic tuple:** `(Symbol("audit_role_suspended"),)`
 **Emitted by:** `suspend_role`
 
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the suspension |
+| 3 | `target` | `Address` | Address whose role was suspended |
+| 4 | `role` | `Role` | Role that was suspended |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the suspension |
+
 ### `audit_role_reactivated`
 
 **Topic tuple:** `(Symbol("audit_role_reactivated"),)`
 **Emitted by:** `reactivate_role`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the reactivation |
+| 3 | `target` | `Address` | Address whose role was reactivated |
+| 4 | `role` | `Role` | Role that was reactivated |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the reactivation |
 
 ### `audit_admin_transferred`
 

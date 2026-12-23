@@ -161,6 +161,8 @@ mod test_batch_queries;
 #[cfg(test)]
 mod test_circuit_breaker_reset;
 #[cfg(test)]
+mod test_issues_1401_1400_1399_1398;
+#[cfg(test)]
 mod test_consistency;
 #[cfg(test)]
 mod test_counter_overflow;
@@ -5933,7 +5935,7 @@ impl NavinShipment {
         // otherwise open a dispute and freeze escrow.
         require_active_carrier(&env, &carrier)?;
 
-        let mut shipment =
+        let shipment =
             storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
 
         require_not_finalized(&shipment)?;
