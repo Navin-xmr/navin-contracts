@@ -4,20 +4,33 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=testnet-config.sh
 source "$SCRIPT_DIR/testnet-config.sh"
+select_stellar_network
 require_stellar_cli
 
-echo "Deploying contracts to Stellar testnet..."
+# This script deploys to local or testnet only. Mainnet deployments need a
+# separate, reviewed process.
+if [[ "$STELLAR_NETWORK" == "mainnet" ]]; then
+  echo "Error: deploy-testnet.sh does not deploy to mainnet. Use local or testnet." >&2
+  exit 1
+fi
+
+echo "Deploying contracts to Stellar $STELLAR_NETWORK..."
+echo "Network: $STELLAR_NETWORK ($STELLAR_RPC_URL)"
 echo "Identity: $STELLAR_IDENTITY"
 echo "RPC URL: $STELLAR_RPC_URL"
 
 # Check if identity exists, if not generate and fund it
 if ! stellar keys show "$STELLAR_IDENTITY" &> /dev/null; then
   echo "Identity '$STELLAR_IDENTITY' not found. Generating new identity..."
-  stellar keys generate "$STELLAR_IDENTITY" --network testnet
-  
+  stellar keys generate "$STELLAR_IDENTITY" --network "$STELLAR_CLI_NETWORK"
+
+  if [[ -z "$STELLAR_FRIENDBOT_URL" ]]; then
+    echo "Error: no friendbot for $STELLAR_NETWORK; fund '$STELLAR_IDENTITY' before deploying." >&2
+    exit 1
+  fi
   echo "Funding account from friendbot..."
   ACCOUNT_ADDRESS=$(stellar keys address "$STELLAR_IDENTITY")
-  curl -s "https://friendbot.stellar.org?addr=$ACCOUNT_ADDRESS" > /dev/null
+  curl -s "$STELLAR_FRIENDBOT_URL?addr=$ACCOUNT_ADDRESS" > /dev/null
   echo "Account funded: $ACCOUNT_ADDRESS"
 fi
 
@@ -81,6 +94,7 @@ echo "NFT contract deployed: $NFT_CONTRACT_ID"
 # value contains spaces or shell metacharacters, such as the default passphrase.
 ENV_FILE=".env.testnet"
 {
+  printf 'STELLAR_NETWORK=%q\n' "$STELLAR_NETWORK"
   printf 'TOKEN_CONTRACT_ID=%q\n' "$TOKEN_CONTRACT_ID"
   printf 'SHIPMENT_CONTRACT_ID=%q\n' "$SHIPMENT_CONTRACT_ID"
   printf 'NFT_CONTRACT_ID=%q\n' "$NFT_CONTRACT_ID"

@@ -68,8 +68,8 @@ no fees are charged during simulation.
 
 | Variable | Default | Description |
 |---|---|---|
-| `STELLAR_NETWORK` | `local` | `local` \| `testnet` \| `mainnet` |
-| `STELLAR_IDENTITY` | `default` | Stellar CLI key alias used as the source account |
+| `STELLAR_NETWORK` | `testnet` | `local` \| `testnet` \| `mainnet`. Selected in `scripts/testnet-config.sh`, which also sets the RPC URL and passphrase. |
+| `STELLAR_IDENTITY` | `navin-testnet` | Stellar CLI key alias used as the source account |
 | `SHIPMENT_CONTRACT_ID` | _(required for live networks)_ | Deployed shipment contract address |
 | `TOKEN_CONTRACT_ID` | _(required for `initialize`)_ | Deployed token contract address |
 | `SHIPMENT_ID` | `1` | Shipment ID used in method-specific simulations |
@@ -101,33 +101,41 @@ SHIPMENT_ID=42 ./scripts/simulate.sh raise_dispute
 
 ---
 
-## Local development (standalone node)
+## Local development (local node)
 
-Start a local Stellar node with Docker:
+`STELLAR_NETWORK` picks the target. `local` points every script at
+`http://localhost:8000` and never contacts a public testnet host. Without the
+variable, the scripts target testnet.
+
+Start a local Stellar node with Docker (the `stellar/quickstart` image serves
+RPC, Horizon and Friendbot on port 8000):
 ```bash
 docker run --rm -d \
   -p 8000:8000 \
   --name stellar-local \
-  stellar/quickstart:soroban-dev \
-  --standalone \
-  --enable-soroban-rpc
+  stellar/quickstart \
+  --local
 ```
 
-Wait ~10 seconds for the node to be ready, then:
+Wait for the node to be ready, then:
 ```bash
-# Generate a funded local identity
+# Generate a local identity and fund it from the local friendbot
 stellar keys generate local-dev --network local
+curl -s "http://localhost:8000/friendbot?addr=$(stellar keys address local-dev)" > /dev/null
 
-# Deploy contracts to the local node
-STELLAR_IDENTITY=local-dev \
-STELLAR_NETWORK=local \
-  ./scripts/deploy-testnet.sh
-
+# Deploy and initialize contracts on the local node
+STELLAR_NETWORK=local STELLAR_IDENTITY=local-dev ./scripts/deploy-testnet.sh
 source .env.testnet
+STELLAR_NETWORK=local ./scripts/init-testnet.sh
 
-# Simulate all methods against the local node
+# Simulate methods against the local node
 STELLAR_NETWORK=local ./scripts/simulate.sh
 ```
+
+`deploy-testnet.sh` and `init-testnet.sh` print the selected network before they
+act. `deploy-testnet.sh` refuses `mainnet`, and `init-testnet.sh` refuses it too.
+`.env.testnet` records the `STELLAR_NETWORK` it was written for, and the init
+script re-selects the network from it after sourcing.
 
 ---
 

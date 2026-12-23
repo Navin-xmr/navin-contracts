@@ -15,9 +15,11 @@
 #     (or source .env.testnet after running ./scripts/deploy-testnet.sh)
 #
 # Environment variables:
-#   STELLAR_NETWORK      local | testnet | mainnet   (default: local)
-#   STELLAR_RPC_URL      RPC endpoint (auto-set for local/testnet)
-#   STELLAR_IDENTITY     Stellar account key alias   (default: default)
+#   STELLAR_NETWORK      local | testnet | mainnet   (default: testnet)
+#                        Selected in scripts/testnet-config.sh, shared with
+#                        deploy-testnet.sh and init-testnet.sh.
+#   STELLAR_RPC_URL      RPC endpoint (set by the shared config for each network)
+#   STELLAR_IDENTITY     Stellar account key alias   (default: navin-testnet)
 #   SHIPMENT_CONTRACT_ID Deployed shipment contract address
 #   TOKEN_CONTRACT_ID    Deployed token contract address
 #   SHIPMENT_SCHEMA      Contract schema JSON used to check flag names
@@ -45,31 +47,14 @@ set -euo pipefail
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-NETWORK="${STELLAR_NETWORK:-local}"
-
-case "$NETWORK" in
-  local)
-    RPC_URL="${STELLAR_RPC_URL:-http://localhost:8000/rpc}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Standalone Network ; February 2017}"
-    ;;
-  testnet)
-    RPC_URL="${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org:443}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}"
-    ;;
-  mainnet)
-    RPC_URL="${STELLAR_RPC_URL:-https://soroban.stellar.org:443}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Public Global Stellar Network ; September 2015}"
-    ;;
-  *)
-    echo "ERROR: Unknown STELLAR_NETWORK='$NETWORK'. Use local | testnet | mainnet."
-    exit 1
-    ;;
-esac
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=testnet-config.sh
+source "$SCRIPT_DIR/testnet-config.sh"
+select_stellar_network || exit 1
+
 SCHEMA="${SHIPMENT_SCHEMA:-$SCRIPT_DIR/../docs/contract-schema.shipment.json}"
 
-IDENTITY="${STELLAR_IDENTITY:-default}"
+IDENTITY="$STELLAR_IDENTITY"
 CONTRACT_ID="${SHIPMENT_CONTRACT_ID:-}"
 TOKEN_ID="${TOKEN_CONTRACT_ID:-}"
 METHOD="${1:-all}"
@@ -177,8 +162,8 @@ simulate() {
   if stellar contract invoke \
     --id        "$CONTRACT_ID" \
     --source    "$IDENTITY" \
-    --rpc-url   "$RPC_URL" \
-    --network-passphrase "$NETWORK_PASSPHRASE" \
+    --rpc-url   "$STELLAR_RPC_URL" \
+    --network-passphrase "$STELLAR_NETWORK_PASSPHRASE" \
     --send=no \
     -- "$@" 2>&1; then
     echo "OK: $label"
@@ -279,7 +264,7 @@ check_deps
 
 echo ""
 echo "Navin Shipment Contract — Transaction Simulation"
-echo "Network  : $NETWORK ($RPC_URL)"
+echo "Network  : $STELLAR_NETWORK ($STELLAR_RPC_URL)"
 echo "Identity : $IDENTITY"
 echo "Contract : ${CONTRACT_ID:-<not set>}"
 echo ""
