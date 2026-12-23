@@ -168,4 +168,62 @@ fn test_dry_run_invalid_edge_fails() {
     client.dry_run_migration(&0);
 }
 
+#[test]
+fn test_old_config_layout_without_newest_fields_still_works() {
+    use soroban_sdk::{IntoVal, Map, Symbol, Val};
+    use crate::types::DataKey;
+
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    // Simulate an old on-chain config map missing the two newest fields.
+    env.as_contract(&client.address, || {
+        let mut old: Map<Symbol, Val> = Map::new(&env);
+        old.set(Symbol::new(&env, "shipment_ttl_threshold"), 17_280u32.into_val(&env));
+        old.set(Symbol::new(&env, "shipment_ttl_extension"), 518_400u32.into_val(&env));
+        old.set(Symbol::new(&env, "min_status_update_interval"), 60u64.into_val(&env));
+        old.set(Symbol::new(&env, "batch_operation_limit"), 10u32.into_val(&env));
+        old.set(Symbol::new(&env, "max_metadata_entries"), 5u32.into_val(&env));
+        old.set(Symbol::new(&env, "default_shipment_limit"), 100u32.into_val(&env));
+        old.set(Symbol::new(&env, "multisig_min_admins"), 2u32.into_val(&env));
+        old.set(Symbol::new(&env, "multisig_max_admins"), 10u32.into_val(&env));
+        old.set(Symbol::new(&env, "proposal_expiry_seconds"), 604_800u64.into_val(&env));
+        old.set(Symbol::new(&env, "deadline_grace_seconds"), 0u64.into_val(&env));
+        old.set(Symbol::new(&env, "idempotency_window_seconds"), 300u64.into_val(&env));
+        old.set(Symbol::new(&env, "auto_dispute_breach"), false.into_val(&env));
+        old.set(Symbol::new(&env, "max_milestones_per_shipment"), 255u32.into_val(&env));
+        old.set(Symbol::new(&env, "max_notes_per_shipment"), 255u32.into_val(&env));
+        old.set(Symbol::new(&env, "max_evidence_per_dispute"), 255u32.into_val(&env));
+        old.set(Symbol::new(&env, "max_breaches_per_shipment"), 255u32.into_val(&env));
+        old.set(Symbol::new(&env, "creation_quota_max"), 0u32.into_val(&env));
+        old.set(Symbol::new(&env, "creation_quota_window_seconds"), 3600u64.into_val(&env));
+        // Intentionally omit: auto_mint_nft, settlement_nft_contract_id
+        env.storage().instance().set(&DataKey::ContractConfig, &old);
+    });
+
+    // get_contract_config must load existing values and defaults for missing ones.
+    let cfg = client.get_contract_config();
+    assert_eq!(cfg.shipment_ttl_threshold, 17_280);
+    assert_eq!(cfg.max_metadata_entries, 5);
+    assert_eq!(cfg.auto_mint_nft, false);
+    assert_eq!(cfg.settlement_nft_contract_id, None);
+
+    // update_config must remain reachable and persist a full config.
+    let mut updated = cfg.clone();
+    updated.default_shipment_limit = 77;
+    client.update_config(&admin, &updated);
+    let cfg2 = client.get_contract_config();
+    assert_eq!(cfg2.default_shipment_limit, 77);
+    assert_eq!(cfg2.auto_mint_nft, false);
+
+    // upgrade must remain reachable even after an old-layout config was stored.
+    let wasm: &[u8] = crate::test_utils::UPGRADE_WASM;
+    let new_wasm_hash = env.deployer().upload_contract_wasm(wasm);
+    client.upgrade(&admin, &new_wasm_hash, &2);
+    let version: u32 = env.as_contract(&client.address, || {
+        env.storage().instance().get(&DataKey::Version).unwrap()
+    });
+    assert_eq!(version, 2);
+}
+
 // Carrier Handoff Tests

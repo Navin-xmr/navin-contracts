@@ -138,12 +138,7 @@ impl CircuitBreakerPreset {
 /// shipment TTL threshold/extension, so RBAC- and transfer-path reads never
 /// hit an archived entry.
 fn extend_breaker_key_ttl(env: &Env, key: &DataKey) {
-    let cfg = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        key,
-        cfg.shipment_ttl_threshold,
-        cfg.shipment_ttl_extension,
-    );
+    crate::audit::extend_audit_key_ttl(env, key);
 }
 
 /// Persist the admin-selected circuit breaker configuration.
@@ -174,6 +169,8 @@ pub struct CircuitBreakerTracker {
     pub failure_count: u32,
     /// Timestamp when breaker was opened
     pub opened_at: u64,
+    /// Admin who opened the breaker (recorded by `manual_trip`)
+    pub opened_by: Option<Address>,
     /// Number of requests in HalfOpen state
     pub half_open_requests: u32,
 }
@@ -191,6 +188,7 @@ impl CircuitBreakerTracker {
             state: CircuitBreakerState::Closed,
             failure_count: 0,
             opened_at: 0,
+            opened_by: None,
             half_open_requests: 0,
         }
     }
@@ -315,6 +313,14 @@ pub fn check_transfer_allowed(env: &Env, config: &CircuitBreakerConfig) -> Resul
         .get(&breaker_key)
         .unwrap_or_default();
 
+    if env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::ManualCircuitBreakerTrip)
+        .unwrap_or(false)
+    {
+        return Err(NavinError::CircuitBreakerOpen);
+    }
     breaker.should_allow_request(config, current_time)?;
 
     // Persist updated breaker state
@@ -378,7 +384,7 @@ pub fn record_transfer_failure(env: &Env, config: &CircuitBreakerConfig) {
 
     // Emit circuit breaker event if state changed to Open
     if breaker.state == CircuitBreakerState::Open {
-        emit_breaker_opened_event(env, breaker.failure_count);
+        crate::events::emit_circuit_breaker_opened(env, breaker.failure_count);
     }
 
     // Persist updated breaker state
@@ -408,6 +414,9 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
+    env.storage()
+        .persistent()
+        .set(&DataKey::ManualCircuitBreakerTrip, &true);
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
@@ -440,10 +449,13 @@ pub fn manual_reset(env: &Env, admin: &Address) -> Result<(), NavinError> {
     let new_breaker = CircuitBreakerTracker::new();
 
     env.storage().persistent().set(&breaker_key, &new_breaker);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ManualCircuitBreakerTrip);
     extend_breaker_key_ttl(env, &breaker_key);
 
     // Emit reset event
-    emit_breaker_reset_event(env, admin);
+    crate::events::emit_circuit_breaker_reset(env, admin);
 
     Ok(())
 }
@@ -469,7 +481,16 @@ pub fn get_breaker_status(
         .get(&breaker_key)
         .unwrap_or_default();
 
-    let recovery_time = breaker.get_recovery_time_remaining(config, current_time);
+    let manually_tripped = env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::ManualCircuitBreakerTrip)
+        .unwrap_or(false);
+    let recovery_time = if manually_tripped {
+        0
+    } else {
+        breaker.get_recovery_time_remaining(config, current_time)
+    };
 
     (breaker.state, breaker.failure_count, recovery_time)
 }

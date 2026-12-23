@@ -1170,7 +1170,7 @@ fn test_whitespace_only_symbol_empty_returns_invalid_symbol() {
 
     let empty = Symbol::new(&env, "");
     let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &empty)
+        crate::validation::validate_symbol(&env, &empty)
     });
 
     assert_eq!(
@@ -1188,7 +1188,7 @@ fn test_valid_symbol_passes_whitespace_rejection_helper() {
 
     let valid = Symbol::new(&env, "carrier");
     let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &valid)
+        crate::validation::validate_symbol(&env, &valid)
     });
 
     assert_eq!(result, Ok(()));
@@ -1205,7 +1205,7 @@ fn test_oversized_symbol_rejected_by_whitespace_helper() {
     let long: std::string::String = "A".repeat(13);
     let oversized = Symbol::new(&env, &long);
     let result = env.as_contract(&cid, || {
-        crate::validate_symbol_not_whitespace_only(&env, &oversized)
+        crate::validation::validate_symbol(&env, &oversized)
     });
 
     assert_eq!(

@@ -378,11 +378,29 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             RetryAfterStateChange,
             "Shipment cannot transition to InTransit or Delivered because its prerequisite shipments are not yet completed.",
         ),
+        NavinError::DependencyNotDelivered => (
+            80,
+            InvalidState,
+            RetryAfterStateChange,
+            "A prerequisite shipment ended without delivery; remove or replace it before proceeding.",
+        ),
         NavinError::CircularDependency => (
             55,
             InvalidInput,
             NoRetry,
             "A circular dependency was detected in the shipment prerequisites.",
+        ),
+        NavinError::DuplicateDependency => (
+            80,
+            InvalidInput,
+            NoRetry,
+            "The prerequisite shipment is already listed for this dependent.",
+        ),
+        NavinError::DependencyLimitExceeded => (
+            81,
+            LimitExceeded,
+            NoRetry,
+            "The dependent shipment already has the maximum number of prerequisites.",
         ),
         NavinError::ProposalSaltReused => (
             56,
@@ -516,6 +534,12 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             NoRetry,
             "Settlement ID does not exist.",
         ),
+        NavinError::ProposalCancelled => (
+            80,
+            InvalidState,
+            NoRetry,
+            "Proposal has been cancelled and can no longer be approved or executed.",
+        ),
     };
 
     ContractErrorInfo {
@@ -580,7 +604,10 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::InvalidTokenDecimals => symbol_short!("decimals"),
         NavinError::CreationQuotaExceeded => symbol_short!("quota"),
         NavinError::DependenciesNotMet => symbol_short!("depends"),
+        NavinError::DependencyNotDelivered => symbol_short!("dep_fail"),
         NavinError::CircularDependency => symbol_short!("circular"),
+        NavinError::DuplicateDependency => symbol_short!("dup_dep"),
+        NavinError::DependencyLimitExceeded => symbol_short!("dep_lim"),
         NavinError::ProposalSaltReused => symbol_short!("salt"),
         NavinError::InvalidShipmentParticipants => symbol_short!("parties"),
         NavinError::InvalidShipmentDeadline => symbol_short!("deadline"),
@@ -604,6 +631,7 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::NftMintFailed => symbol_short!("nft_mint"),
         NavinError::NftConfigurationFailed => symbol_short!("nft_cfg"),
         NavinError::SettlementNotFound => symbol_short!("settle"),
+        NavinError::ProposalCancelled => symbol_short!("cancelled"),
     }
 }
 
@@ -667,6 +695,8 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         53 => error_info(NavinError::CreationQuotaExceeded),
         54 => error_info(NavinError::DependenciesNotMet),
         55 => error_info(NavinError::CircularDependency),
+        80 => error_info(NavinError::DuplicateDependency),
+        81 => error_info(NavinError::DependencyLimitExceeded),
         56 => error_info(NavinError::ProposalSaltReused),
         57 => error_info(NavinError::InvalidShipmentParticipants),
         58 => error_info(NavinError::InvalidShipmentDeadline),
@@ -690,6 +720,7 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         77 => error_info(NavinError::NftMintFailed),
         78 => error_info(NavinError::NftConfigurationFailed),
         79 => error_info(NavinError::SettlementNotFound),
+        80 => error_info(NavinError::DependencyNotDelivered),
         _ => ContractErrorInfo {
             code,
             category: ErrorCategory::InvalidInput,
@@ -928,6 +959,8 @@ mod tests {
             NavinError::CreationQuotaExceeded,
             NavinError::DependenciesNotMet,
             NavinError::CircularDependency,
+            NavinError::DuplicateDependency,
+            NavinError::DependencyLimitExceeded,
             NavinError::ProposalSaltReused,
             NavinError::InvalidShipmentParticipants,
             NavinError::InvalidShipmentDeadline,
@@ -951,6 +984,7 @@ mod tests {
             NavinError::NftMintFailed,
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
+            NavinError::ProposalCancelled,
         ];
 
         for error in errors {

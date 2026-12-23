@@ -76,6 +76,13 @@ mod tests {
         client.update_config(admin, &cfg);
     }
 
+    /// Helper: configure the deadline warning window.
+    fn set_warning_window(client: &NavinShipmentClient<'static>, admin: &Address, seconds: u64) {
+        let mut cfg = client.get_contract_config();
+        cfg.deadline_warning_seconds = seconds;
+        client.update_config(admin, &cfg);
+    }
+
     // ── Zero grace (default) ──────────────────────────────────────────────────
 
     /// Default config: deadline_grace_seconds = 0.
@@ -200,6 +207,62 @@ mod tests {
         );
     }
 
+    /// A pause spanning the deadline moves the expiry boundary by the full
+    /// duration during which delivery confirmation was disabled.
+    #[test]
+    fn pause_spanning_deadline_delays_expiry_until_paused_time_is_recovered() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 100;
+        let id = create_with_deadline(&env, &client, &admin, 0x15, deadline);
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 150);
+        client.unpause(&admin);
+
+        assert!(
+            client.try_check_deadline(&id).is_err(),
+            "shipment must not expire immediately after a pause that crossed its deadline"
+        );
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Created);
+
+        // 150 seconds of pause time moves the zero-grace boundary to deadline + 150.
+        test_utils::set_ledger_time(&env, deadline + 150);
+        client.check_deadline(&id);
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Cancelled);
+    }
+
+    /// Separate pauses both contribute to the deadline extension, while a
+    /// pause that predates shipment creation does not.
+    #[test]
+    fn two_separate_pauses_extend_only_shipments_created_before_them() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 10);
+        client.unpause(&admin);
+
+        let deadline = now + 100;
+        let id = create_with_deadline(&env, &client, &admin, 0x16, deadline);
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 40);
+        client.unpause(&admin);
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 70);
+        client.unpause(&admin);
+
+        test_utils::set_ledger_time(&env, deadline + 59);
+        assert!(
+            client.try_check_deadline(&id).is_err(),
+            "only the 60 seconds of pauses after creation should extend this shipment"
+        );
+        test_utils::set_ledger_time(&env, deadline + 60);
+        client.check_deadline(&id);
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Cancelled);
+    }
+
     // ── Grace period change takes immediate effect ────────────────────────────
 
     /// Increasing the grace period prevents a previously-expired call from
@@ -257,12 +320,14 @@ mod tests {
         let (env, client, admin) = setup();
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
-        let grace = 300u64;
+        let warning_window = 300u64;
         let data_hash = BytesN::from_array(&env, &[0x09u8; 32]);
         let id = create_with_deadline(&env, &client, &admin, 0x09, deadline);
-        set_grace(&client, &admin, grace);
+        // Grace is independent; keep it zero to prove warning does not depend on it.
+        set_grace(&client, &admin, 0);
+        set_warning_window(&client, &admin, warning_window);
 
-        test_utils::set_ledger_time(&env, deadline - grace);
+        test_utils::set_ledger_time(&env, deadline - warning_window);
         env.events().all();
 
         // A caller other than the sender, carrier, or admin may crank it.
@@ -304,7 +369,7 @@ mod tests {
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
         let id = create_with_deadline(&env, &client, &admin, 0x07, deadline);
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
 
         // Explicitly ignore a zero hash supplied by an untrusted caller.
@@ -348,10 +413,10 @@ mod tests {
         client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
         // Avoid the per-address status-update rate limit between transitions.
         test_utils::set_ledger_time(&env, now + 100);
-        client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &data_hash);
+        client.confirm_delivery(&receiver, &id, &data_hash);
         assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Delivered);
 
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
         env.events().all();
 
@@ -370,7 +435,7 @@ mod tests {
         let now = env.ledger().timestamp();
         let deadline = now + 1000;
         let id = create_with_deadline(&env, &client, &admin, 0x0c, deadline);
-        set_grace(&client, &admin, 300);
+        set_warning_window(&client, &admin, 300);
         test_utils::set_ledger_time(&env, deadline - 100);
         client.pause(&admin);
 
@@ -379,6 +444,59 @@ mod tests {
             matches!(result, Err(Ok(crate::NavinError::ContractPaused))),
             "check_deadline_warning must be blocked while paused"
         );
+    }
+
+    /// With the default config (warning window = 24h, grace = 0) a warning is
+    /// emitted once inside the warning window.
+    #[test]
+    fn default_config_emits_warning_inside_window() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 200_000;
+        let id = create_with_deadline(&env, &client, &admin, 0xA1, deadline);
+        let cfg = client.get_contract_config();
+        assert_eq!(cfg.deadline_grace_seconds, 0);
+        assert_eq!(cfg.deadline_warning_seconds, 86_400);
+
+        // Just inside the default 24h warning window.
+        test_utils::set_ledger_time(&env, deadline - cfg.deadline_warning_seconds);
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA1u8; 32]));
+        assert_eq!(env.events().all().len(), 2, "sender and carrier must be warned");
+    }
+
+    /// Changing grace does not change when the warning fires, and changing the
+    /// warning window does not change expiry.
+    #[test]
+    fn warning_window_and_grace_are_independent() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 10_000;
+        let id = create_with_deadline(&env, &client, &admin, 0xA2, deadline);
+
+        let mut cfg = client.get_contract_config();
+        cfg.deadline_grace_seconds = 500; // would have driven old warning logic
+        cfg.deadline_warning_seconds = 100;
+        client.update_config(&admin, &cfg);
+
+        // Before warning window: no warning (grace=500 must not trigger it).
+        test_utils::set_ledger_time(&env, deadline - 200);
+        env.events().all();
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
+        assert_eq!(env.events().all().len(), 0, "grace must not trigger warning");
+
+        // Inside warning window: warning fires.
+        test_utils::set_ledger_time(&env, deadline - 50);
+        client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
+        assert_eq!(env.events().all().len(), 2, "warning window must trigger warning");
+
+        // Expiry still uses grace (500), not warning window (100).
+        let id2 = create_with_deadline(&env, &client, &admin, 0xA3, deadline);
+        test_utils::set_ledger_time(&env, deadline + 200); // past warning, inside grace
+        let result = client.try_check_deadline(&id2);
+        assert!(result.is_err(), "inside grace window must not expire");
+        test_utils::set_ledger_time(&env, deadline + 500);
+        client.check_deadline(&id2);
+        assert_eq!(client.get_shipment(&id2).status, ShipmentStatus::Cancelled);
     }
 
     // ── Max cap enforcement ───────────────────────────────────────────────────
@@ -441,6 +559,59 @@ mod tests {
         );
     }
 
+    // ── check_deadline on a finalized PartiallyRefunded shipment ──────────────
+
+    /// Regression test for #1368: a shipment settled via
+    /// `DisputeResolution::PartialRefund` ends up `PartiallyRefunded`,
+    /// `finalized = true`, with zero escrow. Once its deadline (plus grace)
+    /// passes, `check_deadline` must reject the call instead of
+    /// re-cancelling an already-finalized shipment, which previously
+    /// overwrote its status, double-decremented the company's active
+    /// shipment count, and emitted false cancellation/expiry events.
+    #[test]
+    fn check_deadline_on_finalized_partially_refunded_shipment_returns_finalized() {
+        use crate::NavinError;
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1000;
+        let id = create_with_deadline(&env, &client, &admin, 0x09, deadline);
+
+        let shipment = client.get_shipment(&id);
+        let company = shipment.sender.clone();
+        let escrow_amount: i128 = 5000;
+        let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+
+        client.deposit_escrow(&company, &id, &escrow_amount);
+        client.raise_dispute(&company, &id, &reason_hash);
+        client.resolve_dispute(
+            &admin,
+            &id,
+            &crate::types::DisputeResolution::PartialRefund,
+            &reason_hash,
+        );
+
+        let shipment = client.get_shipment(&id);
+        assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
+        assert_eq!(shipment.finalized, true);
+        assert_eq!(shipment.escrow_amount, 0);
+
+        // Advance past the deadline.
+        test_utils::set_ledger_time(&env, deadline + 500);
+
+        let result = client.try_check_deadline(&id);
+        assert_eq!(
+            result,
+            Err(Ok(NavinError::ShipmentAlreadyCompleted)),
+            "check_deadline on a finalized PartiallyRefunded shipment must return ShipmentAlreadyCompleted"
+        );
+
+        // Status, finalized flag and escrow must be unchanged by the failed call.
+        let shipment = client.get_shipment(&id);
+        assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
+        assert_eq!(shipment.finalized, true);
+        assert_eq!(shipment.escrow_amount, 0);
+    }
+
     // ── check_deadline on non-existent shipment ───────────────────────────────
 
     /// check_deadline on a shipment that has never been created must return
@@ -459,5 +630,111 @@ mod tests {
             Err(Ok(NavinError::ShipmentNotFound)),
             "check_deadline on a non-existent shipment must return ShipmentNotFound"
         );
+    }
+
+    // ── #1355: deposit_escrow deadline + grace enforcement ────────────────────
+
+    /// Helper using a real Stellar Asset Contract so token and fee movements
+    /// can be asserted precisely.
+    fn setup_with_real_token() -> (
+        Env,
+        NavinShipmentClient<'static>,
+        Address,
+        soroban_sdk::token::Client<'static>,
+        soroban_sdk::token::StellarAssetClient<'static>,
+    ) {
+        let (env, admin) = test_utils::setup_env();
+        let token_admin = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(token_admin);
+        let token_id = sac.address();
+        let token_client = soroban_sdk::token::Client::new(&env, &token_id);
+        let token_admin_client = soroban_sdk::token::StellarAssetClient::new(&env, &token_id);
+
+        let contract_id = env.register(NavinShipment, ());
+        let client = NavinShipmentClient::new(&env, &contract_id);
+        client.initialize(&admin, &token_id);
+        (env, client, admin, token_client, token_admin_client)
+    }
+
+    /// Depositing at or after `deadline + deadline_grace_seconds` must fail
+    /// with `InvalidShipmentDeadline`, leaving company, contract, and treasury
+    /// balances untouched even when a platform fee is configured.
+    #[test]
+    fn deposit_escrow_rejected_at_and_after_expiry_moves_no_tokens_or_fees() {
+        use crate::NavinError;
+
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let treasury = Address::generate(&env);
+        client.set_platform_fee(&admin, &1_000, &treasury); // 10% max fee
+
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let id = create_with_deadline(&env, &client, &admin, 0x51, deadline);
+        let company = client.get_shipment(&id).sender;
+
+        let initial_balance = 10_000_000i128;
+        token_admin_client.mint(&company, &initial_balance);
+
+        // Exactly at the expiry limit (deadline + grace): rejected.
+        test_utils::set_ledger_time(&env, deadline + grace);
+        let at_limit = client.try_deposit_escrow(&company, &id, &5_000_000);
+        assert_eq!(at_limit, Err(Ok(NavinError::InvalidShipmentDeadline)));
+
+        // Strictly past the expiry limit: rejected.
+        test_utils::set_ledger_time(&env, deadline + grace + 50);
+        let past_limit = client.try_deposit_escrow(&company, &id, &5_000_000);
+        assert_eq!(past_limit, Err(Ok(NavinError::InvalidShipmentDeadline)));
+
+        // No tokens, fees, escrow, or settlements moved.
+        assert_eq!(token_client.balance(&company), initial_balance);
+        assert_eq!(token_client.balance(&treasury), 0);
+        assert_eq!(token_client.balance(&client.address), 0);
+        assert_eq!(client.get_escrow_balance(&id), 0);
+        assert_eq!(client.get_settlement_count(), 0);
+    }
+
+    /// A deposit one second before the expiry limit must succeed.
+    #[test]
+    fn deposit_escrow_one_second_before_expiry_limit_succeeds() {
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let id = create_with_deadline(&env, &client, &admin, 0x52, deadline);
+        let company = client.get_shipment(&id).sender;
+        token_admin_client.mint(&company, &5_000_000);
+
+        test_utils::set_ledger_time(&env, deadline + grace - 1);
+        client.deposit_escrow(&company, &id, &5_000_000);
+
+        assert_eq!(client.get_escrow_balance(&id), 5_000_000);
+        assert_eq!(token_client.balance(&client.address), 5_000_000);
+    }
+
+    /// A deposit inside the grace period (past `deadline` but before
+    /// `deadline + grace`) must succeed.
+    #[test]
+    fn deposit_escrow_inside_grace_period_succeeds() {
+        let (env, client, admin, token_client, token_admin_client) = setup_with_real_token();
+        let now = env.ledger().timestamp();
+        let deadline = now + 1_000;
+        let grace = 300u64;
+        set_grace(&client, &admin, grace);
+
+        let id = create_with_deadline(&env, &client, &admin, 0x53, deadline);
+        let company = client.get_shipment(&id).sender;
+        token_admin_client.mint(&company, &2_000_000);
+
+        // Past deadline, still inside grace window.
+        test_utils::set_ledger_time(&env, deadline + 100);
+        client.deposit_escrow(&company, &id, &2_000_000);
+
+        assert_eq!(client.get_escrow_balance(&id), 2_000_000);
+        assert_eq!(token_client.balance(&client.address), 2_000_000);
     }
 }

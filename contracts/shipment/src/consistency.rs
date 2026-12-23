@@ -49,6 +49,12 @@ pub enum ConsistencyViolation {
     DeadlineAnomaly(u64),
     /// Shipment ID is tracked by the counter but no storage entry exists.
     MissingShipment(u64),
+    /// `shipment.escrow_amount` is negative — impossible in normal flow but
+    /// detectable by consistency scan.
+    NegativeEscrow(u64),
+    /// `shipment.total_escrow` is negative — impossible in normal flow but
+    /// detectable by consistency scan.
+    NegativeTotalEscrow(u64),
     /// Batch member has a different `sender` than the first shipment in the batch.
     BatchSenderMismatch(u64),
     /// Batch member has a different `created_at` than the first shipment in the batch.
@@ -80,6 +86,14 @@ pub fn check_shipment_invariants(env: &Env, shipment_id: u64) -> Vec<Consistency
     // Escrow: struct field must match dedicated storage entry.
     if storage::has_escrow_mismatch(env, shipment_id, shipment.escrow_amount) {
         violations.push_back(ConsistencyViolation::EscrowMismatch(shipment_id));
+    }
+
+    // Negative escrow: impossible in normal flow but detectable by scan.
+    if shipment.escrow_amount < 0 {
+        violations.push_back(ConsistencyViolation::NegativeEscrow(shipment_id));
+    }
+    if shipment.total_escrow < 0 {
+        violations.push_back(ConsistencyViolation::NegativeTotalEscrow(shipment_id));
     }
 
     // Finalization: finalized shipments must be terminal with zero escrow.

@@ -150,6 +150,39 @@
   },
   {
     "function_v0": {
+      "doc": "Get all roles an address holds and their suspension state.\\n\\nReturns a vector of `RoleStatus` entries, one for each role the address\\nholds. The order of the vector follows the order `Company`, `Carrier`,\\n`Guardian`, `Operator`. An address with no roles returns an empty vector.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let roles = contract.get_roles(&env, &address);\\n```",
+      "name": "get_roles",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "address",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": {
+                  "udt": {
+                    "name": "RoleStatus"
+                  }
+                }
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Check if the contract is currently paused.\\nRead-only function, no authentication required.\\n\\n# Arguments\\n* `env` - Execution environment.\\n\\n# Returns\\n* `Result<bool, NavinError>` - True if paused, false otherwise.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let paused = contract.is_paused(&env)?;\\n```",
       "name": "is_paused",
       "inputs": [],
@@ -469,7 +502,7 @@
   },
   {
     "function_v0": {
-      "doc": "Retrieve shipment details by ID.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment to fetch.\\n\\n# Returns\\n* `Result<Shipment, NavinError>` - Reconstructed shipment struct.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let shipment = contract.get_shipment(&env, 1);\\n```",
+      "doc": "Retrieve shipment details by ID.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment to fetch.\\n\\n# Returns\\n* `Result<Shipment, NavinError>` - Reconstructed shipment struct.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let mut shipment = contract.get_shipment(&env, 1);\\n```",
       "name": "get_shipment",
       "inputs": [
         {
@@ -498,7 +531,7 @@
   },
   {
     "function_v0": {
-      "doc": "Suspend a role temporarily (e.g., for investigation or compliance review).\\n\\nOnly the admin can suspend roles. Suspended addresses retain their role\\nassignment but cannot perform role-gated actions until reactivated.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Contract admin executing the suspension.\\n* `target` - The address whose role is being suspended.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful suspension.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If called by a non-admin.\\n* `NavinError::CannotSelfRevoke` - If admin tries to suspend their own role.\\n\\n# Examples\\n```rust\\n// contract.suspend_role(&env, &admin, &target_addr);\\n```",
+      "doc": "Suspend one role of an address temporarily (e.g., for investigation or\\ncompliance review).\\n\\nOnly the admin can suspend roles. Suspended addresses retain their role\\nassignment but cannot perform actions gated on that role until\\nreactivated.\\n\\nAn address can hold several roles at once (each is its own\\n`UserRole(address, role)` entry), so the caller names the role to\\nsuspend. Only that role is suspended; any other role the address holds\\nstays active. To suspend every role, call this once per role.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Contract admin executing the suspension.\\n* `target` - The address whose role is being suspended.\\n* `role` - The role to suspend.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful suspension.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If called by a non-admin.\\n* `NavinError::CannotSelfRevoke` - If admin tries to suspend their own role.\\n* `NavinError::RoleMismatch` - If `target` does not hold `ro",
       "name": "suspend_role",
       "inputs": [
         {
@@ -510,6 +543,15 @@
           "doc": "",
           "name": "target",
           "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "role",
+          "type": {
+            "udt": {
+              "name": "Role"
+            }
+          }
         }
       ],
       "outputs": [
@@ -598,7 +640,7 @@
   },
   {
     "function_v0": {
-      "doc": "Raise a dispute for a shipment.\\nOnly the sender, receiver, or carrier can raise a dispute.\\nShipment must not be Cancelled or already Disputed.\\n\\n# Arguments\\n* `env` - Execution environment tracking context.\\n* `caller` - Identity specifying resolution event raising instances configuration contexts.\\n* `shipment_id` - Object tracker index identifying execution scope handlers.\\n* `reason_hash` - Encoded offchain metadata representation parameter validation identifier limits strings pointers.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful dispute registry logging.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If reason_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If caller is not involved in the shipment.\\n* `NavinError::ShipmentAlreadyCompleted` - If shipment is already completed.\\n\\n# Examples\\n```rust\\n```rust,no_run\\n# use soroban_sdk::{Env, Address, BytesN, Vec, Symbol};\\n# use sorob",
+      "doc": "",
       "name": "raise_dispute",
       "inputs": [
         {
@@ -765,7 +807,7 @@
   },
   {
     "function_v0": {
-      "doc": "Approve a pending proposal. Only admins in the admin list can approve.\\nSame admin cannot approve twice.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `approver` - Admin address approving the proposal.\\n* `proposal_id` - ID of the proposal to approve.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok if approved successfully.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::NotAnAdmin` - If caller is not in the admin list.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.\\n* `NavinError::ProposalExpired` - If proposal has expired.\\n* `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.\\n* `NavinError::AlreadyApproved` - If admin already approved this proposal.\\n\\n# Examples\\n```rust\\n// contract.approve_action(&env, &admin2, 1);\\n```",
+      "doc": "Approve a pending proposal. Only admins in the admin list can approve.\\nSame admin cannot approve twice.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `approver` - Admin address approving the proposal.\\n* `proposal_id` - ID of the proposal to approve.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok if approved successfully.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::NotAnAdmin` - If caller is not in the admin list.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.\\n* `NavinError::ProposalCancelled` - If proposal has been cancelled.\\n* `NavinError::ProposalExpired` - If proposal has expired.\\n* `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.\\n* `NavinError::AlreadyApproved` - If admin already approved this proposal.\\n\\n# Examples\\n```rust\\n// contract.approve_action(&env, &admin2, 1);\\n```",
       "name": "approve_action",
       "inputs": [
         {
@@ -887,7 +929,7 @@
   },
   {
     "function_v0": {
-      "doc": "Get a settlement record by ID.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `settlement_id` - The ID of the settlement.\\n\\n# Returns\\n* `Result<SettlementRecord, NavinError>` - The settlement record.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If settlement doesn't exist (reusing error).\\n\\n# Examples\\n```rust\\n// let settlement = contract.get_settlement(&env, 1);\\n```",
+      "doc": "Get a settlement record by ID.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `settlement_id` - The ID of the settlement.\\n\\n# Returns\\n* `Result<SettlementRecord, NavinError>` - The settlement record.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::SettlementNotFound` - If settlement doesn't exist.\\n\\n# Examples\\n```rust\\n// let settlement = contract.get_settlement(&env, 1);\\n```",
       "name": "get_settlement",
       "inputs": [
         {
@@ -1018,7 +1060,41 @@
   },
   {
     "function_v0": {
-      "doc": "Cancel a shipment before it is delivered.\\nOnly the Company (sender) or Admin can cancel.\\nShipment must not be Delivered or Disputed.\\nIf escrow exists, triggers automatic refund to the Company.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Executing Company or Admin address.\\n* `shipment_id` - ID specifying cancelled shipment instance.\\n* `reason_hash` - The mapped hash associated to the cancellation context.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on cancellation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If reason_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If tracking context is invalid list element.\\n* `NavinError::Unauthorized` - If called by unauthorized accounts.\\n* `NavinError::ShipmentAlreadyCompleted` - If tracking context specified reached terminal states.\\n\\n# Examples\\n```rust\\n// contract.cancel_shipment(&env, &admin, 1, &hash);\\n```",
+      "doc": "Cancel a pending multi-sig proposal.\\n\\nA proposer may cancel their own proposal immediately, and the contract\\nadmin may cancel any pending proposal immediately so a hostile signer\\ncannot block admin-set rotation via `init_multisig`. Any other\\nmulti-sig admin may also vote to cancel; once cancellation votes reach\\nthe multi-sig threshold, the proposal is cancelled.\\n\\nEmits `proposal_cancelled` when cancellation takes effect. Cancelled\\nproposals can no longer be approved or executed and are ignored by the\\n`init_multisig` pending-proposal check.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Proposer, contract admin, or multi-sig admin requesting cancellation.\\n* `proposal_id` - ID of the proposal to cancel.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok if cancelled or if the cancellation vote was recorded.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.\\n* `NavinEr",
+      "name": "cancel_proposal",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "caller",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "proposal_id",
+          "type": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "tuple": {
+                "value_types": []
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Cancel a shipment before it is delivered.\\nOnly the Company (sender) or Admin can cancel.\\nShipment must not be Delivered or Disputed.\\nIf escrow exists, triggers automatic refund to the Company.\\nEmits `shipment_cancelled` and a `StatusChanged` notification (carrying\\n`reason_hash`) to the receiver and the carrier, with or without escrow.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Executing Company or Admin address.\\n* `shipment_id` - ID specifying cancelled shipment instance.\\n* `reason_hash` - The mapped hash associated to the cancellation context.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on cancellation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If reason_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If tracking context is invalid list element.\\n* `NavinError::Unauthorized` - If called by unauthorized accounts.\\n* `NavinError::ShipmentAlreadyCompleted` - If tracking context specified reached terminal states.\\n\\n# Examples\\n```rus",
       "name": "cancel_shipment",
       "inputs": [
         {
@@ -1061,7 +1137,7 @@
   },
   {
     "function_v0": {
-      "doc": "Create a shipment and emit the shipment_created event.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `sender` - Company address creating the shipment.\\n* `receiver` - Destination address for the shipment.\\n* `carrier` - Carrier address assigned to the shipment.\\n* `data_hash` - Off-chain data hash of shipment details.\\n* `payment_milestones` - Schedule for escrow releases based on checkpoints.\\n* `deadline` - Timestamp after which shipment is considered expired and can be auto-cancelled.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Newly created shipment ID.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If caller isn't a Company.\\n* `NavinError::InvalidHash` - If data_hash is all zeros.\\n* `NavinError::MilestoneSumInvalid` - If milestone percentages do not equal 100%.\\n* `NavinError::CounterOverflow` - If total shipment count overflows max u64.\\n* `NavinError::InvalidTimestamp` - If the deadline is not strictly in the future.\\n\\n# Examples\\n\\n```rust,no_run\\n# use s",
+      "doc": "Create a shipment and emit the shipment_created event.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `sender` - Company address creating the shipment.\\n* `receiver` - Destination address for the shipment.\\n* `carrier` - Carrier address assigned to the shipment.\\n* `data_hash` - Off-chain data hash of shipment details.\\n* `payment_milestones` - Schedule for escrow releases based on checkpoints.\\n* `deadline` - Timestamp after which shipment is considered expired and can be auto-cancelled.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Newly created shipment ID.\\n\\n# Errors\\n* `NavinError::NotInitialized` - Contract not initialized.\\n* `NavinError::Unauthorized` - Caller is not a Company.\\n* `NavinError::InvalidShipmentParticipants` - Participants are not distinct.\\n* `NavinError::InvalidHash` - `data_hash` is all zeros.\\n* `NavinError::MilestoneSumInvalid` - Milestone percentages do not sum to 100%.\\n* `NavinError::CounterOverflow` - Shipment counter overflow.\\n* `NavinError::InvalidShipmentDeadline` - Deadline is not strictly ",
       "name": "create_shipment",
       "inputs": [
         {
@@ -1126,7 +1202,7 @@
   },
   {
     "function_v0": {
-      "doc": "Get the event count for a shipment.\\nReturns the number of events emitted for this shipment.\\nReturns 0 for brand-new shipments or shipments with no events yet.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u32, NavinError>` - The number of events emitted for this shipment.\\nGet the event count for a shipment.\\nReturns the number of events emitted for this shipment.\\nReturns 0 for brand-new shipments or shipments with no events yet.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u32, NavinError>` - The number of events emitted for this shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let event_count = contract.get_event_count(&env, 1);\\n```",
+      "doc": "Get the event count for a shipment.\\nReturns the number of events emitted for this shipment.\\nReturns 0 for brand-new shipments or shipments with no events yet.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u32, NavinError>` - The number of events emitted for this shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let event_count = contract.get_event_count(&env, 1);\\n```",
       "name": "get_event_count",
       "inputs": [
         {
@@ -1194,7 +1270,7 @@
   },
   {
     "function_v0": {
-      "doc": "Reactivate a previously suspended role.\\n\\nOnly the admin can reactivate roles. This restores the address's\\nability to perform role-gated actions.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Contract admin executing the reactivation.\\n* `target` - The address whose role is being reactivated.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful reactivation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If called by a non-admin or target not suspended.\\n\\n# Examples\\n```rust\\n// contract.reactivate_role(&env, &admin, &target_addr);\\n```",
+      "doc": "Reactivate one previously suspended role of an address.\\n\\nOnly the admin can reactivate roles. This restores the address's\\nability to perform actions gated on `role`. Like [`Self::suspend_role`],\\nit acts only on the named role; other roles of the address are left\\nuntouched.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Contract admin executing the reactivation.\\n* `target` - The address whose role is being reactivated.\\n* `role` - The role to reactivate.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful reactivation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If called by a non-admin or `role` is not suspended.\\n* `NavinError::RoleMismatch` - If `target` does not hold `role`.\\n\\n# Examples\\n```rust\\n// contract.reactivate_role(&env, &admin, &target_addr, &Role::Carrier);\\n```",
       "name": "reactivate_role",
       "inputs": [
         {
@@ -1206,6 +1282,15 @@
           "doc": "",
           "name": "target",
           "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "role",
+          "type": {
+            "udt": {
+              "name": "Role"
+            }
+          }
         }
       ],
       "outputs": [
@@ -1348,7 +1433,7 @@
   },
   {
     "function_v0": {
-      "doc": "Suspend a carrier from carrier-only operations.\\n\\nOnly the admin can call this function.\\n\\nThis is equivalent to `suspend_role` on the carrier's `Carrier` role:\\nboth share one suspension flag, and carrier-gated calls by a suspended\\ncarrier fail with `NavinError::CarrierSuspended`.",
+      "doc": "Suspend a carrier from carrier-only operations.\\n\\nOnly the admin or an operator can call this function.\\n\\nThis is equivalent to `suspend_role` on the carrier's `Carrier` role:\\nboth share one suspension flag, and carrier-gated calls by a suspended\\ncarrier fail with `NavinError::CarrierSuspended`.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::Unauthorized` - If called by non-admin/operator or target is not a carrier.",
       "name": "suspend_carrier",
       "inputs": [
         {
@@ -1416,7 +1501,7 @@
   },
   {
     "function_v0": {
-      "doc": "Archive a shipment by moving it from persistent to temporary storage.\\nThis reduces state rent costs for completed shipments.\\nOnly admin can archive, and shipment must be in a terminal state (Delivered or Cancelled).\\nTTL is extended on write and on subsequent reads to prevent silent eviction.",
+      "doc": "Archive a shipment by moving it from persistent to temporary storage.\\nThis reduces state rent costs for completed shipments.\\nOnly admin can archive, and shipment must be in a terminal state\\n(Delivered, Cancelled or PartiallyRefunded) **with its escrow fully\\nsettled** (`escrow_amount == 0`) \\xe2\\x80\\x94 archiving a shipment that still\\nholds escrow would strand funds behind an archived record (#1223).\\nTTL is extended on write and on subsequent reads to prevent silent eviction.",
       "name": "archive_shipment",
       "inputs": [
         {
@@ -1502,7 +1587,7 @@
   },
   {
     "function_v0": {
-      "doc": "Confirm delivery of a shipment.\\nOnly the designated receiver can call this function.\\nShipment must be in InTransit or AtCheckpoint status.\\nStores the confirmation_hash (hash of proof-of-delivery data) and\\ntransitions the shipment status to Delivered.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `receiver` - Receiver address confirming the delivery.\\n* `shipment_id` - Identifier of delivered shipment.\\n* `confirmation_hash` - The proof-of-delivery hash.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful confirmation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If called by an address other than the shipment receiver.\\n* `NavinError::InvalidHash` - If confirmation_hash is all zeros.\\n* `NavinError::InvalidStatus` - If shipment is not in a transitable status to Delivered.\\n\\n# Examples\\n```rust\\n```rust,no_run\\n# use soroban_sdk::{Env, Address, BytesN, Vec, Symbol};\\n# use soroban_sdk::test",
+      "doc": "Confirm delivery of a shipment.\\nOnly the designated receiver can call this function.\\nShipment must be in InTransit or AtCheckpoint status.\\nStores the confirmation_hash (hash of proof-of-delivery data) and\\ntransitions the shipment status to Delivered.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `receiver` - Receiver address confirming the delivery.\\n* `shipment_id` - Identifier of delivered shipment.\\n* `confirmation_hash` - The proof-of-delivery hash.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful confirmation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If called by an address other than the shipment receiver.\\n* `NavinError::InvalidHash` - If confirmation_hash is all zeros.\\n* `NavinError::InvalidStatus` - If shipment is not in a transitable status to Delivered.\\n\\nAn open dispute must be resolved by an admin or guardian before the\\nreceiver can confirm delivery.\\n\\n# Examples\\n``",
       "name": "confirm_delivery",
       "inputs": [
         {
@@ -1545,7 +1630,7 @@
   },
   {
     "function_v0": {
-      "doc": "Execute a proposal that has met the approval threshold.\\nCan be called by anyone once threshold is met.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `proposal_id` - ID of the proposal to execute.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok if executed successfully.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.\\n* `NavinError::ProposalExpired` - If proposal has expired.\\n* `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.\\n* `NavinError::InsufficientApprovals` - If not enough approvals.\\n\\n# Examples\\n```rust\\n// contract.execute_proposal(&env, 1);\\n```",
+      "doc": "Execute a proposal that has met the approval threshold.\\nCan be called by anyone once threshold is met.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `proposal_id` - ID of the proposal to execute.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok if executed successfully.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.\\n* `NavinError::ProposalCancelled` - If proposal has been cancelled.\\n* `NavinError::ProposalExpired` - If proposal has expired.\\n* `NavinError::ProposalAlreadyExecuted` - If proposal was already executed.\\n* `NavinError::InsufficientApprovals` - If not enough approvals.\\n\\n# Examples\\n```rust\\n// contract.execute_proposal(&env, 1);\\n```",
       "name": "execute_proposal",
       "inputs": [
         {
@@ -1574,7 +1659,7 @@
   },
   {
     "function_v0": {
-      "doc": "Handoff a shipment from current carrier to a new carrier.\\nOnly the current assigned carrier can initiate the handoff.\\nNew carrier must have Carrier role.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `current_carrier` - Current assigned carrier address.\\n* `new_carrier` - New carrier address to assign.\\n* `shipment_id` - ID of the shipment.\\n* `handoff_hash` - Hash of the handoff documentation.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful handoff.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If handoff_hash is all zeros.\\n* `NavinError::Unauthorized` - If current_carrier is not the assigned carrier.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::ShipmentAlreadyCompleted` - If shipment is already completed.\\n\\n# Examples\\n```rust\\n// contract.handoff_shipment(env, old, new_carrier, 1, hash);\\n```",
+      "doc": "Handoff a shipment from current carrier to a new carrier.\\nOnly the current assigned carrier can initiate the handoff.\\nNew carrier must have Carrier role.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `current_carrier` - Current assigned carrier address.\\n* `new_carrier` - New carrier address to assign.\\n* `shipment_id` - ID of the shipment.\\n* `handoff_hash` - Hash of the handoff documentation.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful handoff.\\n\\nThe milestone-shaped event emitted here is informational only and does\\nnot increment `MilestoneEventCount`, so handoffs can never exhaust\\n`max_milestones_per_shipment` or block `record_milestone` (issue #1285).\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If handoff_hash is all zeros.\\n* `NavinError::Unauthorized` - If current_carrier is not the assigned carrier.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::ShipmentAlreadyCompleted` - If shipment is Delivered, Dis",
       "name": "handoff_shipment",
       "inputs": [
         {
@@ -1786,7 +1871,7 @@
   },
   {
     "function_v0": {
-      "doc": "Prune audit-trail entries older than `before_timestamp`. Admin only.\\n\\nThe audit log is append-only and otherwise unbounded, so this is the\\nonly way to reclaim storage from stale `AuditEntry` records on a live\\ncontract.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Admin address executing the cleanup.\\n* `before_timestamp` - Remove entries strictly before this timestamp.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Number of entries removed.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If called by a non-admin.",
+      "doc": "Remove audit entries older than the provided timestamp.\\n\\nOnly the contract admin can clean up audit history. Removed entries\\nfree capacity for future role and permission changes. Cleanup scans\\nonly live entries, so its work remains bounded by the audit cap.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Contract admin authorizing cleanup.\\n* `before_timestamp` - Remove entries with an earlier timestamp.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Number of entries removed.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If caller is not the contract admin.",
       "name": "cleanup_audit_logs",
       "inputs": [
         {
@@ -1917,7 +2002,7 @@
   },
   {
     "function_v0": {
-      "doc": "Reactivate a previously suspended carrier.\\n\\nOnly the admin can call this function.",
+      "doc": "Reactivate a previously suspended carrier.\\n\\nOnly the admin or an operator can call this function.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::Unauthorized` - If called by non-admin/operator, target is not a carrier, or target is not suspended.",
       "name": "reactivate_carrier",
       "inputs": [
         {
@@ -1951,7 +2036,7 @@
   },
   {
     "function_v0": {
-      "doc": "Reactivate a suspended company.",
+      "doc": "Reactivate a suspended company.\\n\\nOnly the admin or an operator can call this function.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ContractPaused` - If contract is paused.\\n* `NavinError::Unauthorized` - If called by non-admin/operator, target is not a company, or target is not suspended.",
       "name": "reactivate_company",
       "inputs": [
         {
@@ -2058,7 +2143,7 @@
   },
   {
     "function_v0": {
-      "doc": "Extend the TTL of a shipment's persistent storage entries.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - Shipment ID to renew TTL.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on success.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// contract.extend_shipment_ttl(env, 1);\\n```",
+      "doc": "Extend the TTL of a shipment's persistent storage entries.\\n\\nPermissionless: any caller may renew a live or archived shipment so\\noperators can keep long-lived records from expiring.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - Shipment ID to renew TTL.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on success.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If no live or archived shipment exists for `shipment_id`.\\n\\n# Examples\\n```rust\\n// contract.extend_shipment_ttl(env, 1);\\n```",
       "name": "extend_shipment_ttl",
       "inputs": [
         {
@@ -2204,7 +2289,7 @@
   },
   {
     "function_v0": {
-      "doc": "Retrieve the last update timestamp for a shipment.\\n* `Result<Address, NavinError>` - Address that originally created the shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
+      "doc": "Retrieve the immutable sender (creator) identity for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<Address, NavinError>` - Address that originally created the shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_sender",
       "inputs": [
         {
@@ -2229,7 +2314,7 @@
   },
   {
     "function_v0": {
-      "doc": "* `Result<ShipmentStatus, NavinError>` - Current status in the shipment lifecycle.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
+      "doc": "Retrieve the current lifecycle status for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<ShipmentStatus, NavinError>` - Current status in the shipment lifecycle.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_status",
       "inputs": [
         {
@@ -2296,7 +2381,7 @@
   },
   {
     "function_v0": {
-      "doc": "Attach evidence to an active shipment dispute.\\n\\nFollows the contract's hash-and-emit model: the evidence document is\\nheld off-chain and only its SHA-256 hash is recorded, giving each\\nsubmission a tamper-evident on-chain timestamp without storing the\\npayload. Entries are append-only and capped per shipment by\\n`ContractConfig::max_evidence_per_dispute`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Shipment sender, receiver or carrier.\\n* `shipment_id` - ID of the disputed shipment.\\n* `evidence_hash` - SHA-256 hash of the off-chain evidence document.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Zero-based index the evidence was stored at.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If `evidence_hash` is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If caller is not involved in the shipment.\\n* `NavinError::InvalidStatus` - If the shipment is not currently `Disputed`.\\n* `NavinError::Evid",
+      "doc": "Attach evidence to an active shipment dispute.\\n\\nFollows the contract's hash-and-emit model: the evidence document is\\nheld off-chain and only its SHA-256 hash is recorded, giving each\\nsubmission a tamper-evident on-chain timestamp without storing the\\npayload. Each entry is stored as an `EvidenceRecord` holding the hash,\\nthe submitting party and the ledger timestamp, readable through\\n`get_dispute_evidence_records`. Entries are append-only and capped per\\nshipment by `ContractConfig::max_evidence_per_dispute`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Shipment sender, receiver or carrier.\\n* `shipment_id` - ID of the disputed shipment.\\n* `evidence_hash` - SHA-256 hash of the off-chain evidence document.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Zero-based index the evidence was stored at.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If `evidence_hash` is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinErro",
       "name": "add_dispute_evidence",
       "inputs": [
         {
@@ -2407,6 +2492,49 @@
   },
   {
     "function_v0": {
+      "doc": "Read a page of evidence records attached to a shipment's dispute, in\\nsubmission order.\\n\\nEach record carries the evidence hash, the party that submitted it and\\nthe ledger timestamp of the submission. Entries stored before records\\nwere introduced have `submitter: None` and `timestamp: 0`.\\n\\n`limit` is capped at the contract's batch query limit\\n(`MAX_BATCH_QUERY_SIZE`). Returns an empty list if the dispute has no\\nevidence or if `offset` is at or past the end.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n* `offset` - Zero-based index of the first record to return.\\n* `limit` - Maximum number of records to return (capped at the batch query limit).\\n\\n# Returns\\n* `Result<Vec<EvidenceRecord>, NavinError>` - Evidence records in\\nsubmission (index) order.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);\\n```",
+      "name": "get_dispute_evidence_records",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "limit",
+          "type": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": {
+                  "udt": {
+                    "name": "EvidenceRecord"
+                  }
+                }
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Get the total number of settlements created.\\n\\n# Arguments\\n* `env` - Execution environment.\\n\\n# Returns\\n* `u64` - The total settlement count.\\n\\n# Examples\\n```rust\\n// let count = contract.get_settlement_count(&env);\\n```",
       "name": "get_settlement_count",
       "inputs": [],
@@ -2417,7 +2545,7 @@
   },
   {
     "function_v0": {
-      "doc": "* `Result<Address, NavinError>` - Address designated as shipment carrier at creation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
+      "doc": "Retrieve the carrier address assigned to a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<Address, NavinError>` - Address of the carrier assigned to the shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_carrier",
       "inputs": [
         {
@@ -2511,7 +2639,7 @@
   },
   {
     "function_v0": {
-      "doc": "Return whether a company is currently suspended.\\n\\nMirrors `is_carrier_suspended` for the company side of the same\\nsuspension model. A suspended company cannot create shipments or\\ndeposit escrow.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `company` - The company address to query.\\n\\n# Returns\\n* `Ok(true)` if the company has an active suspension.\\n* `Ok(false)` if the company is active (or has never been added).\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.",
+      "doc": "Return whether a company is currently suspended.\\n\\nMirrors `is_carrier_suspended` for the company side of the same\\nsuspension model. A suspended company cannot create shipments or\\ndeposit escrow.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `company` - The company address to query.\\n\\n# Returns\\n* `Ok(true)` if the company has an active suspension (via\\n`CompanySuspended` or `suspend_role` with `Role::Company`).\\n* `Ok(false)` if the company is active (or has never been added).\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.",
       "name": "is_company_suspended",
       "inputs": [
         {
@@ -2524,6 +2652,35 @@
         {
           "result": {
             "ok_type": "bool",
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Manually trip the circuit breaker open (admin-only).\\n\\nReal token-transfer failures cannot durably increment the breaker's\\nfailure counter through the public entrypoints: Soroban rolls back\\nall storage writes of an invocation that returns `Err`, which is what\\nevery settlement entrypoint does on a transfer failure. The breaker\\nis therefore admin-driven only. Operators who observe repeated\\ntransfer failures (via monitoring or emitted events) should call this\\nto halt further settlement attempts, then `reset_circuit_breaker`\\nonce the token contract issue is resolved.",
+      "name": "trip_circuit_breaker",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "tuple": {
+                "value_types": []
+              }
+            },
             "error_type": {
               "udt": {
                 "name": "NavinError"
@@ -2565,7 +2722,7 @@
   },
   {
     "function_v0": {
-      "doc": "Emergency admin-only force-cancel for a shipment.\\n\\nThis is a privileged override that bypasses the normal cancellation rules.\\nIt can cancel a shipment in **any non-terminal state** (including Disputed),\\nand it requires a mandatory, non-zero `reason_hash` to ensure an immutable\\naudit trail is always present.\\n\\nEscrow behaviour is deterministic:\\n- If escrow is held, the full remaining balance is refunded to the company\\nvia the token contract before the shipment is marked Cancelled.\\n- If no escrow is held, the shipment is cancelled with no token transfer.\\n\\nOnly the single admin or a multi-sig admin (via `propose_action` /\\n`approve_action`) may call this function directly. Regular companies and\\ncarriers are rejected with `Unauthorized`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Admin address executing the force-cancel.\\n* `shipment_id` - ID of the shipment to force-cancel.\\n* `reason_hash` - Mandatory SHA-256 hash of the off-chain reason document.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on success",
+      "doc": "Emergency admin-only force-cancel for a shipment.\\n\\nThis is a privileged override that bypasses the normal cancellation rules.\\nIt can cancel a shipment in **any non-terminal state** (including Disputed),\\nand it requires a mandatory, non-zero `reason_hash` to ensure an immutable\\naudit trail is always present.\\n\\nEscrow behaviour is deterministic:\\n- If escrow is held, the full remaining balance is refunded to the company\\nvia the token contract before the shipment is marked Cancelled.\\n- If no escrow is held, the shipment is cancelled with no token transfer.\\n\\nEmits `shipment_cancelled`, `force_cancelled`, and a `StatusChanged`\\nnotification (carrying `reason_hash`) to the sender, receiver and carrier.\\n\\nOnly the single admin or a multi-sig admin (via `propose_action` /\\n`approve_action`) may call this function directly. Regular companies and\\ncarriers are rejected with `Unauthorized`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Admin address executing the force-cancel.\\n* `shipment_id` - ID of the shipment ",
       "name": "force_cancel_shipment",
       "inputs": [
         {
@@ -2608,7 +2765,7 @@
   },
   {
     "function_v0": {
-      "doc": "Get the active settlement ID for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - The ID of the shipment.\\n\\n# Returns\\n* `Result<Option<u64>, NavinError>` - The active settlement ID if one exists.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let active_id = contract.get_active_settlement(&env, 1);\\n```",
+      "doc": "Get the active settlement ID for a shipment.\\n\\nReturns `None` between transactions: every settlement is created\\n(`Pending`) and cleared (`Completed`) inside a single transaction, and\\nany failed token transfer rolls back the entire Soroban transaction.\\nExternal callers therefore always observe `None` once a transaction\\nsettles; use [`Self::get_shipment_settlements`] to inspect a shipment's\\ncompleted settlement history, or [`Self::get_settlement`] when you\\nalready hold a settlement ID.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - The ID of the shipment.\\n\\n# Returns\\n* `Result<Option<u64>, NavinError>` - The in-flight settlement ID if one\\nis currently active, or `None` between transactions.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let active_id = contract.get_active_settlement(&env, 1);\\n```",
       "name": "get_active_settlement",
       "inputs": [
         {
@@ -2623,6 +2780,35 @@
             "ok_type": {
               "option": {
                 "value_type": "u64"
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Retrieve an archived shipment directly from temporary storage by ID.\\n\\nAll getters already fall back to archived storage, so this explicit\\naccessor is mainly useful to integrators that want to distinguish a\\nlive shipment from one that has been archived (issue #1288).\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If no archived shipment has this ID.",
+      "name": "get_archived_shipment",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "Shipment"
               }
             },
             "error_type": {
@@ -2704,6 +2890,36 @@
   },
   {
     "function_v0": {
+      "doc": "Get all metadata entries stored for a shipment.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If the shipment doesn't exist.",
+      "name": "get_shipment_metadata",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "map": {
+                "key_type": "symbol",
+                "value_type": "symbol"
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Retrieve the immutable receiver identity for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<Address, NavinError>` - Address designated as shipment receiver at creation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_receiver",
       "inputs": [
@@ -2729,7 +2945,32 @@
   },
   {
     "function_v0": {
-      "doc": "Paginated listing of carriers whitelisted by a company.\\n\\nIterates over a caller-supplied `candidates` list and returns only those\\nthat are whitelisted. The caller provides the candidate set (e.g. from an\\noff-chain index); this keeps the query deterministic and bounded.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `company` - The company whose whitelist is queried.\\n* `candidates` - Ordered list of carrier addresses to check.\\n* `cursor` - Index into `candidates` to start from (0 for first page).\\n* `page_size` - Maximum whitelisted carriers to return (1\\xe2\\x80\\x9350).\\n\\n# Returns\\n* `Result<CarrierRelationshipPage, NavinError>` - Page of whitelisted carriers.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidConfig` - If `page_size` is 0 or > 50.",
+      "doc": "Check whether a multi-sig proposal has been cancelled.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `proposal_id` - ID of the proposal.\\n\\n# Returns\\n* `Result<bool, NavinError>` - `true` if the proposal has been cancelled.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ProposalNotFound` - If proposal doesn't exist.",
+      "name": "is_proposal_cancelled",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "proposal_id",
+          "type": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "bool",
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Paginated listing of carriers whitelisted by a company.\\n\\nIterates over a caller-supplied `candidates` list and returns only those\\nthat are whitelisted. The caller provides the candidate set (e.g. from an\\noff-chain index); this keeps the query deterministic. Each call inspects\\nat most `MAX_CARRIER_SCAN` candidates and returns a `next_cursor` when\\nmore remain, so the work per call is bounded.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `company` - The company whose whitelist is queried.\\n* `candidates` - Ordered list of carrier addresses to check.\\n* `cursor` - Index into `candidates` to start from (0 for first page).\\n* `page_size` - Maximum whitelisted carriers to return (1\\xe2\\x80\\x9350).\\n\\n# Returns\\n* `Result<CarrierRelationshipPage, NavinError>` - Page of whitelisted carriers.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidConfig` - If `page_size` is 0 or > 50, or if\\n`cursor` is outside the candidate list.",
       "name": "list_company_carriers",
       "inputs": [
         {
@@ -2902,7 +3143,7 @@
   },
   {
     "function_v0": {
-      "doc": "Verify a proof-of-delivery hash against the stored confirmation hash.\\n\\nReturns `true` if `proof_hash` matches the hash stored during delivery confirmation,\\n`false` if delivered but hashes differ, and errors if the shipment does not exist.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n* `proof_hash` - Hash to verify against stored confirmation hash.\\n\\n# Returns\\n* `Result<bool, NavinError>` - True if hashes match, false otherwise.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If proof_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let is_valid = contract.verify_delivery_proof(&env, 1, hash);\\n```",
+      "doc": "Verify a proof-of-delivery hash against the stored confirmation hash.\\n\\nReturns `true` if `proof_hash` matches the hash stored during delivery confirmation\\nand `false` if the shipment was delivered but the hashes differ. Returns\\n`Err(StatusHashNotFound)` when no confirmation hash has been stored, so an\\nundelivered shipment is distinguishable from a mismatched proof.\\n\\nOnly one hash is checked: `DataKey::ConfirmationHash`, the hash from the\\nmost recent `confirm_delivery` or `confirm_partial_delivery` call. Use\\n[`Self::verify_partial_delivery_proof`] to check an earlier partial\\nslice.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n* `proof_hash` - Hash to verify against stored confirmation hash.\\n\\n# Returns\\n* `Result<bool, NavinError>` - True if hashes match, false otherwise.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If proof_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinE",
       "name": "verify_delivery_proof",
       "inputs": [
         {
@@ -2974,7 +3215,7 @@
   },
   {
     "function_v0": {
-      "doc": "Create multiple shipments in a single atomic transaction.\\nLimit: 10 shipments per batch.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `sender` - Company address creating shipments.\\n* `shipments` - Vector of shipment inputs.\\n\\n# Returns\\n* `Result<Vec<u64>, NavinError>` - Vector of newly created shipment IDs.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If caller isn't a Company.\\n* `NavinError::BatchTooLarge` - If more than 10 shipments are submitted.\\n* `NavinError::InvalidShipmentInput` - If receiver matches carrier for any shipment.\\n* `NavinError::InvalidHash` - If any data_hash is all zeros.\\n* `NavinError::MilestoneSumInvalid` - If payment milestones are invalid per item.\\n* `NavinError::InvalidTimestamp` - If the deadline is not strictly in the future.\\n\\n# Examples\\n```rust\\n// let ids = contract.create_shipments_batch(&env, &sender, inputs_vec);\\n```",
+      "doc": "Create multiple shipments in a single atomic transaction.\\nLimit: `batch_operation_limit` shipments per batch.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `sender` - Company address creating shipments.\\n* `shipments` - Vector of shipment inputs.\\n\\n# Returns\\n* `Result<Vec<u64>, NavinError>` - Vector of newly created shipment IDs.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::Unauthorized` - If caller isn't a Company.\\n* `NavinError::BatchTooLarge` - If more than `batch_operation_limit` shipments are submitted.\\n* `NavinError::InvalidShipmentParticipants` - If sender, receiver, and carrier are not distinct for any shipment.\\n* `NavinError::InvalidHash` - If any data_hash is all zeros.\\n* `NavinError::MilestoneSumInvalid` - If payment milestones are invalid per item.\\n* `NavinError::InvalidShipmentDeadline` - If the deadline is not strictly in the future.\\n\\n# Examples\\n```rust\\n// let ids = contract.create_shipments_batch(&env, &sender, inputs_vec);\\n```",
       "name": "create_shipments_batch",
       "inputs": [
         {
@@ -3064,12 +3305,12 @@
       "name": "get_ttl_health_summary",
       "inputs": [
         {
-          "doc": "First shipment id to inspect (values below 1 are clamped to 1).",
+          "doc": "",
           "name": "start_id",
           "type": "u64"
         },
         {
-          "doc": "Maximum number of ids to inspect (capped by the effective batch query limit).",
+          "doc": "",
           "name": "limit",
           "type": "u32"
         }
@@ -3300,7 +3541,7 @@
   },
   {
     "function_v0": {
-      "doc": "Retrieve the creation timestamp for a shipment.\\nRetrieve the immutable sender (creator) identity for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Ledger timestamp of creation.",
+      "doc": "Retrieve the creation timestamp for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Ledger timestamp of creation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_created_at",
       "inputs": [
         {
@@ -3325,7 +3566,7 @@
   },
   {
     "function_v0": {
-      "doc": "Retrieve the immutable carrier identity for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Ledger timestamp of the last update.",
+      "doc": "Retrieve the last update timestamp for a shipment.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n\\n# Returns\\n* `Result<u64, NavinError>` - Ledger timestamp of the last update.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
       "name": "get_shipment_updated_at",
       "inputs": [
         {
@@ -3350,7 +3591,7 @@
   },
   {
     "function_v0": {
-      "doc": "Read the retained IoT data-hash log for a shipment, oldest visit first.\\n\\nEvery status update appends one entry, so a shipment that ping-pongs\\n`InTransit <-> AtCheckpoint` yields one entry per visit rather than one\\nentry per status. The log is bounded to\\n[`MAX_STATUS_HASHES_PER_SHIPMENT`] entries \\xe2\\x80\\x94 the oldest are dropped once\\nit wraps, while each visit's hash remains permanently available in its\\n`status_updated` event.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - The shipment to query.\\n\\n# Returns\\n* `Result<Vec<StatusHashRecord>, NavinError>` - Retained visits, oldest\\nfirst.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If the shipment doesn't exist.",
+      "doc": "Read the retained IoT data-hash log for a shipment, oldest visit first.\\n\\nEntries are appended by [`Self::update_status`],\\n[`Self::confirm_delivery`], and [`Self::confirm_partial_delivery`], so a\\nshipment that ping-pongs `InTransit <-> AtCheckpoint` or confirms\\nmultiple partial-delivery slices yields one entry per visit rather than\\none entry per status. Transitions that are not IoT/delivery updates \\xe2\\x80\\x94\\ninitial creation (`Created`, stored on `Shipment::data_hash`),\\ncancellations/expiries (`cancel_shipment`, `force_cancel_shipment`,\\n`expire_shipment`), direct dispute calls (`raise_dispute`,\\n`resolve_dispute`), and multisig force-settlements \\xe2\\x80\\x94 are intentionally\\nomitted from this log; their hashes remain available in their respective\\nevents and shipment fields.\\n\\nThe log is bounded to [`MAX_STATUS_HASHES_PER_SHIPMENT`] entries. Once\\nfull, older `PartiallyDelivered` entries (whose proofs also live in the\\ndedicated partial-delivery proof log) are evicted first so many partial\\nslices do not push out earlier transit/",
       "name": "get_status_hash_history",
       "inputs": [
         {
@@ -3576,7 +3817,7 @@
   },
   {
     "function_v0": {
-      "doc": "Confirm a partial delivery and release a bounded escrow percentage.\\n\\nThe receiver can repeatedly confirm partial delivery slices while the\\nshipment is in transit/checkpoint/partial states. Each call releases\\n`release_percent` of `total_escrow`, and cumulative releases are bounded\\nso they never exceed the escrow initially deposited.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `receiver` - Receiver address confirming the partial delivery.\\n* `shipment_id` - Identifier of the shipment.\\n* `confirmation_hash` - The proof-of-delivery hash for this partial confirmation.\\n* `release_percent` - Percentage of total escrow to release (1-100).\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful partial confirmation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If confirmation_hash is all zeros.\\n* `NavinError::InvalidAmount` - If release_percent is 0 or > 100.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If ",
+      "doc": "Confirm a partial delivery and release a bounded escrow percentage.\\n\\nThe receiver can repeatedly confirm partial delivery slices while the\\nshipment is in transit/checkpoint/partial states. Each call releases\\n`release_percent` of `total_escrow`, and cumulative releases are bounded\\nso they never exceed the escrow initially deposited.\\n\\nEach slice's `confirmation_hash` is appended to the shipment's\\npartial-delivery proof log, so every slice stays verifiable through\\n[`Self::verify_partial_delivery_proof`]. `DataKey::ConfirmationHash`\\nis also set to the latest slice's hash, which is what\\n[`Self::verify_delivery_proof`] checks.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `receiver` - Receiver address confirming the partial delivery.\\n* `shipment_id` - Identifier of the shipment.\\n* `confirmation_hash` - The proof-of-delivery hash for this partial confirmation.\\n* `release_percent` - Percentage of total escrow to release (1-100).\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on successful partial confirmation.\\n\\n# Error",
       "name": "confirm_partial_delivery",
       "inputs": [
         {
@@ -3657,7 +3898,50 @@
   },
   {
     "function_v0": {
-      "doc": "Propose an action with a unique salt to prevent replay attacks.\\nSame as `propose_action` but accepts an explicit salt value.\\nThe salt is stored and checked \\xe2\\x80\\x94 reuse of the same salt is rejected\\nwith `ProposalSaltReused`.",
+      "doc": "Retrieve paginated settlement history for a shipment, oldest first.\\n\\n`limit` is capped at the contract's batch query limit\\n(`MAX_BATCH_QUERY_SIZE`). Returns an empty list if the shipment has no\\nsettlement records or if `offset` is at or past the end of the history.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - The ID of the shipment.\\n* `offset` - Zero-based index of the first record to return.\\n* `limit` - Maximum number of records to return (capped at the batch query limit).\\n\\n# Returns\\n* `Result<Vec<SettlementRecord>, NavinError>` - Settlement records for\\nthe shipment in chronological (oldest-first) order.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If no shipment exists with `shipment_id`.\\n\\n# Examples\\n```rust\\n// let records = contract.get_shipment_settlements(&env, 1, 0, 10);\\n```",
+      "name": "get_shipment_settlements",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "limit",
+          "type": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": {
+                  "udt": {
+                    "name": "SettlementRecord"
+                  }
+                }
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Propose an action with a one-time salt.\\nSame as `propose_action` but accepts an explicit salt value.\\n\\n# Salt semantics\\n* The salt is an opaque 32-byte nonce chosen by the proposer. Each salt\\ncan back one proposal; reusing it is rejected with `ProposalSaltReused`.\\n* It is bound to the proposal's digest:\\n`sha256(proposal_id_be_u64 || action_xdr || salt)`. A salted proposal\\ntherefore never shares a digest with an unsalted (or differently\\nsalted) proposal for the same action, and signers can verify the digest\\nonly if they know the salt.\\n* The used-salt marker is kept in persistent storage (salt -> proposal\\nid), not instance storage, so salted proposals do not add to the cost\\nof every contract call. Its TTL follows `proposal_expiry_seconds`: once\\nthe proposal can no longer be executed, the salt may be reused.\\n* A salt does not deduplicate actions: the same action proposed again\\nwith a fresh salt is a separate proposal with its own digest.\\n\\n# Errors\\nSame as `propose_action`, plus `NavinError::ProposalSaltReused` if",
       "name": "propose_action_with_salt",
       "inputs": [
         {
@@ -3757,7 +4041,7 @@
   },
   {
     "function_v0": {
-      "doc": "Explicitly release a partial escrow payment for a specific milestone.\\nOnly Carrier or Admin can call this.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Identity triggering the release (Carrier or Admin).\\n* `shipment_id` - ID of the target shipment.\\n* `milestone_name` - symbolic name of the milestone to pay.",
+      "doc": "Explicitly release a partial escrow payment for a specific milestone.\\n\\nOnly the assigned carrier or the admin can call this. The shipment\\nmust be `InTransit` or `Delivered` (payment release only makes sense\\nwhile escrow is active and un-frozen; it is rejected on `Created`,\\n`Disputed`, `Cancelled` and `PartiallyRefunded`). A carrier caller\\nadditionally must have actually recorded this milestone's checkpoint\\nvia `record_milestone` first; the admin may release without a\\nrecorded checkpoint, as a manual override.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Identity triggering the release (Carrier or Admin).\\n* `shipment_id` - ID of the target shipment.\\n* `milestone_name` - symbolic name of the milestone to pay.",
       "name": "release_milestone_payment",
       "inputs": [
         {
@@ -4122,6 +4406,45 @@
   },
   {
     "function_v0": {
+      "doc": "Verify a hash against one partial-delivery slice's recorded proof.\\n\\n`index` is zero-based: the first `confirm_partial_delivery` call for a\\nshipment is index `0`, the second index `1`, and so on. Unlike\\n[`Self::verify_delivery_proof`], earlier slices are not overwritten by\\nlater ones.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n* `index` - Zero-based index of the partial confirmation.\\n* `proof_hash` - Hash to verify against the recorded slice hash.\\n\\n# Returns\\n* `Result<bool, NavinError>` - True if the slice at `index` exists and its\\nhash matches, false otherwise.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If proof_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n\\n# Examples\\n```rust\\n// let is_valid = contract.verify_partial_delivery_proof(&env, 1, 0, hash);\\n```",
+      "name": "verify_partial_delivery_proof",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "index",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "proof_hash",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "bool",
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Query the audit trail for every role/permission change recorded against\\na specific address, whether it was the actor (e.g. the admin) or the\\ntarget (e.g. the address whose role changed).\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `target` - The address to fetch audit entries for.\\n\\n# Returns\\n* `Result<Vec<audit::AuditLogEntry>, NavinError>` - All entries recorded\\nwith `target` as the affected address, oldest first.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.",
       "name": "query_audit_history_for_target",
       "inputs": [
@@ -4143,6 +4466,31 @@
                 }
               }
             },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Number of partial-delivery proofs recorded for a shipment.\\n\\nValid indices for [`Self::verify_partial_delivery_proof`] are\\n`0..get_partial_delivery_proof_count(shipment_id)`.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.",
+      "name": "get_partial_delivery_proof_count",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "u32",
             "error_type": {
               "udt": {
                 "name": "NavinError"
@@ -4927,6 +5275,29 @@
     }
   },
   {
+    "udt_struct_v0": {
+      "doc": "Status of a role for an address, combining the role and its suspension state.",
+      "lib": "",
+      "name": "RoleStatus",
+      "fields": [
+        {
+          "doc": "",
+          "name": "role",
+          "type": {
+            "udt": {
+              "name": "Role"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "suspended",
+          "type": "bool"
+        }
+      ]
+    }
+  },
+  {
     "udt_union_v0": {
       "doc": "Admin action types for multi-signature proposals.\\n\\n# Examples\\n```rust\\nuse crate::types::AdminAction;\\nlet action = AdminAction::Upgrade(hash);\\n```",
       "lib": "",
@@ -5337,6 +5708,38 @@
             "doc": "Role was reactivated after suspension.",
             "name": "Reactivated"
           }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "One piece of dispute evidence: the off-chain document's hash, who\\nsubmitted it, and when.\\n\\nEntries written before submitter tracking was added were stored as a bare\\nhash; they read back with `submitter` set to `None` and `timestamp` set to\\n`0`, since that information was never recorded.\\n\\n# Examples\\n```rust\\n// let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);\\n```",
+      "lib": "",
+      "name": "EvidenceRecord",
+      "fields": [
+        {
+          "doc": "SHA-256 hash of the off-chain evidence document.",
+          "name": "hash",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          }
+        },
+        {
+          "doc": "Party that submitted the evidence, or `None` for a legacy entry.",
+          "name": "submitter",
+          "type": {
+            "option": {
+              "value_type": "address"
+            }
+          }
+        },
+        {
+          "doc": "Ledger timestamp (Unix seconds) at submission, or `0` for a legacy entry.",
+          "name": "timestamp",
+          "type": "u64"
         }
       ]
     }
@@ -5766,7 +6169,7 @@
           "type": "bool"
         },
         {
-          "doc": "Enable automatic NFT minting when shipments are created.\\nWhen enabled, requires nft_contract_address to be set.\\nDefault: false (disabled).",
+          "doc": "Master switch for settlement-proof NFT minting (#1225).\\nWhen `false`, `mint_settlement_proof` never mints, even if\\n`settlement_nft_contract_id` is configured: release/refund settlements\\ncomplete without touching the NFT contract. When `true`, a proof NFT is\\nminted after each completed Release/Refund settlement (requires\\n`settlement_nft_contract_id` to be set).\\nDefault: false (disabled).",
           "name": "auto_mint_nft",
           "type": "bool"
         },
@@ -5806,7 +6209,7 @@
           "type": "u32"
         },
         {
-          "doc": "Maximum number of evidence hashes allowed per dispute (per shipment).\\nEvidence entries are stored while a shipment is disputed; this limit\\nprevents unbounded storage consumption in the dispute window.\\nMust be >= 1 and <= 1000.\\nDefault: 255 evidence entries per dispute.",
+          "doc": "Maximum number of evidence hashes allowed per dispute (per shipment).\\nEvidence entries are stored while a shipment is disputed; this limit\\nprevents unbounded storage consumption in the dispute window.\\nMust be >= 1 and <= 1000.\\nDefault: 255 evidence entries per dispute.\\n\\nPer-party cap: the total limit is split across the three participating\\nparties (sender, receiver, carrier) such that each party may submit at\\nmost `(max_evidence_per_dispute / 3).max(1)` entries. The total of all\\nparties' submissions never exceeds `max_evidence_per_dispute`.",
           "name": "max_evidence_per_dispute",
           "type": "u32"
         },
@@ -6435,6 +6838,18 @@
           "doc": "The settlement NFT does not expose a valid get_admin or is not controlled by this shipment contract.",
           "name": "NftConfigurationFailed",
           "value": 78,
+          "fields": []
+        },
+        {
+          "doc": "The requested settlement ID does not exist.",
+          "name": "SettlementNotFound",
+          "value": 79,
+          "fields": []
+        },
+        {
+          "doc": "Proposal has been cancelled and can no longer be approved or executed.",
+          "name": "ProposalCancelled",
+          "value": 80,
           "fields": []
         }
       ]
