@@ -234,7 +234,7 @@ fn fuzz_arithmetic_no_underflow() {
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(2));
-        client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+        client.confirm_delivery(&receiver, &id, &h2);
         client.release_escrow(&receiver, &id);
 
         // Property: balance never negative
@@ -415,7 +415,7 @@ fn test_exact_release_results_in_zero_not_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // Release exactly the escrow amount
     client.release_escrow(&receiver, &id);
@@ -469,7 +469,7 @@ fn test_over_release_blocked_prevents_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // Release escrow once (consumes all)
     client.release_escrow(&receiver, &id);
@@ -550,7 +550,7 @@ fn test_storage_consistent_after_arithmetic_failure() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // Release all escrow
     client.release_escrow(&receiver, &id);
@@ -621,7 +621,7 @@ fn test_multiple_releases_maintain_nonnegative_invariant() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // Release milestone (100% = all escrow)
     client.release_escrow(&receiver, &id);
@@ -714,7 +714,7 @@ fn test_zero_escrow_operations_safe() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // Attempt to release zero escrow (should fail or be no-op)
     let _result = client.try_release_escrow(&receiver, &id);
@@ -800,7 +800,7 @@ fn test_release_exact_amount_boundary() {
         client.update_status(&carrier, &test_id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed + amount as u64 + 2);
-        client.update_status(&carrier, &test_id, &crate::ShipmentStatus::Delivered, &h2);
+        client.confirm_delivery(&receiver, &test_id, &h2);
 
         // Release exact amount
         client.release_escrow(&receiver, &test_id);
@@ -844,7 +844,7 @@ fn test_sequential_operations_prevent_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
-    client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+    client.confirm_delivery(&receiver, &id, &h2);
 
     // First release
     client.release_escrow(&receiver, &id);

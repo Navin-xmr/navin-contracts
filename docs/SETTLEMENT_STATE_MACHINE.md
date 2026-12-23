@@ -266,6 +266,28 @@ Get the active settlement ID for a shipment.
 pub fn get_active_settlement(env: Env, shipment_id: u64) -> Result<Option<u64>, NavinError>
 ```
 
+> **Note:** Every settlement is created (`Pending`) and cleared (`Completed`) inside a single transaction, and failed transfers roll back the entire Soroban transaction. External callers querying between transactions therefore always observe `None`. Use `get_shipment_settlements` to inspect a shipment's settlement history.
+
+#### `get_shipment_settlements`
+
+Retrieve paginated settlement records for a shipment, oldest first.
+
+```rust
+pub fn get_shipment_settlements(
+    env: Env,
+    shipment_id: u64,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<SettlementRecord>, NavinError>
+```
+
+**Behavior:**
+
+- Returns `ShipmentNotFound` if `shipment_id` does not exist (checks both live and archived shipments).
+- Returns records in chronological (oldest-first) order using `SettlementKey::Ids(shipment_id)`.
+- Caps `limit` at the contract's batch query limit (`MAX_BATCH_QUERY_SIZE`, currently `50`).
+- Returns an empty vector if the shipment has no settlements or `offset` is out of bounds.
+
 #### `get_settlement_count`
 
 Get the total number of settlements created.
@@ -391,6 +413,13 @@ pub enum DataKey {
     /// Active settlement ID for a shipment (only one active settlement per shipment).
     ActiveSettlement(u64),
 }
+
+pub enum SettlementKey {
+    /// Most recent settlement ID recorded for a shipment (survives completion).
+    Latest(u64),
+    /// All settlement IDs associated with a shipment, oldest first.
+    Ids(u64),
+}
 ```
 
 ### Storage Functions
@@ -399,11 +428,13 @@ pub enum DataKey {
 // Counter management
 pub fn get_settlement_counter(env: &Env) -> u64
 pub fn set_settlement_counter(env: &Env, counter: u64)
-pub fn increment_settlement_counter(env: &Env) -> u64
+pub fn increment_settlement_counter(env: &Env) -> Result<u64, NavinError>
 
 // Settlement records
 pub fn get_settlement(env: &Env, settlement_id: u64) -> Option<SettlementRecord>
 pub fn set_settlement(env: &Env, settlement: &SettlementRecord)
+pub fn get_latest_settlement(env: &Env, shipment_id: u64) -> Option<u64>
+pub fn get_shipment_settlement_ids(env: &Env, shipment_id: u64) -> Vec<u64>
 
 // Active settlement tracking
 pub fn get_active_settlement(env: &Env, shipment_id: u64) -> Option<u64>
@@ -464,9 +495,10 @@ All settlement records include:
 
 ### Query Capabilities
 
-1. **By Settlement ID**: Get complete settlement record
-2. **By Shipment ID**: Get active settlement (if any)
-3. **Global Counter**: Track total settlements created
+1. **By Settlement ID**: `get_settlement` returns a single complete settlement record
+2. **By Shipment ID (History)**: `get_shipment_settlements` returns paginated settlement records for a shipment, oldest first (capped at `MAX_BATCH_QUERY_SIZE`)
+3. **By Shipment ID (Active)**: `get_active_settlement` returns the in-flight settlement ID (always `None` between transactions)
+4. **Global Counter**: `get_settlement_count` tracks total settlements created
 
 ### Event Emission
 

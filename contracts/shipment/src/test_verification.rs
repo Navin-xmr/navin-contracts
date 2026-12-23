@@ -334,3 +334,108 @@ fn test_frontend_verification_flow() {
 
     println!("Verification successful!");
 }
+
+/// Regression tests for issue #1377: delivery proofs must stay verifiable
+/// after `archive_shipment`, both the main confirmation hash and the
+/// partial-delivery proof log.
+#[test]
+fn test_verify_delivery_proof_still_works_after_archive() {
+    let (env, client, admin, _token_contract) = crate::test_helpers::setup_shipment_env();
+    client.initialize(&admin, &_token_contract);
+
+    let sender = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 86400;
+
+    client.add_company(&admin, &sender);
+    client.add_carrier(&admin, &carrier);
+    crate::test_utils::allow_carrier(&client, &sender, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &sender,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+
+    crate::test_utils::advance_past_rate_limit(&env);
+    let transit_hash = BytesN::from_array(&env, &[2u8; 32]);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &transit_hash,
+    );
+
+    let confirmation_hash = BytesN::from_array(&env, &[3u8; 32]);
+    client.confirm_delivery(&receiver, &shipment_id, &confirmation_hash);
+
+    client.archive_shipment(&admin, &shipment_id);
+
+    // The correct proof still verifies true, a wrong one still false — the
+    // delivery record is the thing an insurer or auditor asks for after a
+    // shipment is closed, and it must not disappear just because the
+    // shipment itself was archived to save rent.
+    assert!(client.verify_delivery_proof(&shipment_id, &confirmation_hash));
+    let wrong_hash = BytesN::from_array(&env, &[0xFFu8; 32]);
+    assert!(!client.verify_delivery_proof(&shipment_id, &wrong_hash));
+}
+
+#[test]
+fn test_verify_partial_delivery_proof_still_works_after_archive() {
+    let (env, client, admin, _token_contract) = crate::test_helpers::setup_shipment_env();
+    client.initialize(&admin, &_token_contract);
+
+    let sender = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 86400;
+
+    client.add_company(&admin, &sender);
+    client.add_carrier(&admin, &carrier);
+    crate::test_utils::allow_carrier(&client, &sender, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &sender,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+
+    client.deposit_escrow(&sender, &shipment_id, &1_000);
+
+    crate::test_utils::advance_past_rate_limit(&env);
+    let transit_hash = BytesN::from_array(&env, &[2u8; 32]);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &crate::ShipmentStatus::InTransit,
+        &transit_hash,
+    );
+
+    // First partial slice releases half, leaving the shipment PartiallyDelivered.
+    let partial_hash = BytesN::from_array(&env, &[4u8; 32]);
+    client.confirm_partial_delivery(&receiver, &shipment_id, &partial_hash, &50u32);
+
+    // Finish delivery so the shipment reaches a terminal status and can be archived.
+    // `release_percent` is the incremental slice, not the cumulative total.
+    let final_hash = BytesN::from_array(&env, &[5u8; 32]);
+    client.confirm_partial_delivery(&receiver, &shipment_id, &final_hash, &50u32);
+
+    assert_eq!(client.get_partial_delivery_proof_count(&shipment_id), 2);
+
+    client.archive_shipment(&admin, &shipment_id);
+
+    assert_eq!(client.get_partial_delivery_proof_count(&shipment_id), 2);
+    assert!(client.verify_partial_delivery_proof(&shipment_id, &0, &partial_hash));
+    assert!(client.verify_partial_delivery_proof(&shipment_id, &1, &final_hash));
+    let wrong_hash = BytesN::from_array(&env, &[0xFFu8; 32]);
+    assert!(!client.verify_partial_delivery_proof(&shipment_id, &0, &wrong_hash));
+}

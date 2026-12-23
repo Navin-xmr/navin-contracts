@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// Archiving a terminal shipment drops the whole hash log — including the
-    /// archived shipment itself, which `purge_status_hashes` previously failed
+    /// archived shipment itself, which `purge_archived_shipment_state` previously failed
     /// to match because it only looked in persistent storage.
     #[test]
     fn test_status_hash_log_purged_on_archival() {

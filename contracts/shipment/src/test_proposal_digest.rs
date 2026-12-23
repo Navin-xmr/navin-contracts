@@ -145,6 +145,31 @@ mod tests {
         BytesN::from_array(env, &[0x11_u8; 32])
     }
 
+    /// Create a real, non-terminal shipment and return its id.
+    ///
+    /// #1372 made `propose_action` validate that a `ForceRelease`/`ForceRefund`
+    /// target shipment actually exists (and isn't already terminal) at
+    /// proposal time, so digest tests that only care about the action
+    /// payload — not real shipment business state — need a real id instead
+    /// of an arbitrary placeholder like `42`.
+    fn create_real_shipment(env: &Env, client: &crate::NavinShipmentClient, admin: &Address) -> u64 {
+        let company = Address::generate(env);
+        let receiver = Address::generate(env);
+        let carrier = Address::generate(env);
+        client.add_company(admin, &company);
+        client.add_carrier(admin, &carrier);
+        crate::test_utils::allow_carrier(client, &company, &carrier);
+
+        client.create_shipment(
+            &company,
+            &receiver,
+            &carrier,
+            &BytesN::from_array(env, &[0x55_u8; 32]),
+            &Vec::new(env),
+            &(env.ledger().timestamp() + 86_400),
+        )
+    }
+
     // ── ForceRelease and ForceRefund actions produce distinct digests ─────────
 
     #[test]
@@ -437,7 +462,23 @@ mod tests {
     /// This tests that even very short expiry windows work correctly.
     #[test]
     fn proposal_with_minimum_expiry_window() {
-        let (env, client, admin, admin2) = setup_multisig();
+        let (env, admin) = crate::test_utils::setup_env();
+        let contract_id = env.register(crate::NavinShipment, ());
+        let client = crate::NavinShipmentClient::new(&env, &contract_id);
+        let token_id = env.register(crate::test_helpers::MockToken, ());
+        client.initialize(&admin, &token_id);
+        // 3-of-3, not setup_multisig()'s 2-of-2: a single approve below must
+        // NOT reach threshold and auto-execute (which would either swap
+        // `admin` out of the multisig list for a TransferAdmin (#1374), or
+        // brick the contract for an Upgrade) — this test is about expiry
+        // timing on a still-pending proposal, not execution.
+        let admin2 = Address::generate(&env);
+        let admin3 = Address::generate(&env);
+        let mut admins = soroban_sdk::Vec::new(&env);
+        admins.push_back(admin.clone());
+        admins.push_back(admin2.clone());
+        admins.push_back(admin3.clone());
+        client.init_multisig(&admin, &admins, &3);
 
         // Set minimum allowed expiry (1 hour = 3600 seconds)
         let mut config = client.get_contract_config();
@@ -451,9 +492,14 @@ mod tests {
         let result = client.try_approve_action(&admin2, &proposal_id);
         assert!(result.is_ok());
 
-        // Create another proposal
+        // Create another proposal. The first one already executed (threshold
+        // 2, auto-executes on admin2's approval) and transferred admin to
+        // the target in `action`, so reusing that exact action here would
+        // now be a no-op TransferAdmin to the already-current admin —
+        // rejected since #1372. Target a fresh address instead.
         crate::test_utils::advance_ledger_time(&env, 400);
-        let proposal2_id = client.propose_action(&admin, &action);
+        let action2 = crate::types::AdminAction::TransferAdmin(Address::generate(&env));
+        let proposal2_id = client.propose_action(&admin, &action2);
 
         // Advance to just before expiry
         let p2 = client.get_proposal(&proposal2_id);
@@ -616,7 +662,24 @@ mod tests {
     /// Verify that proposals expire at the correct ledger time threshold.
     #[test]
     fn proposal_expiry_enforced_at_correct_threshold() {
-        let (env, client, admin, admin2) = setup_multisig();
+        let (env, admin) = crate::test_utils::setup_env();
+        let contract_id = env.register(crate::NavinShipment, ());
+        let client = crate::NavinShipmentClient::new(&env, &contract_id);
+        let token_id = env.register(crate::test_helpers::MockToken, ());
+        client.initialize(&admin, &token_id);
+        // 3-of-3, not setup_multisig()'s 2-of-2: the single approve below
+        // must NOT reach threshold and auto-execute the TransferAdmin,
+        // which would swap `admin` out of the multisig list (#1374) and
+        // make the final try_approve_action(&admin, ...) fail with
+        // NotAnAdmin instead of exercising the expiry check this test is
+        // actually about.
+        let admin2 = Address::generate(&env);
+        let admin3 = Address::generate(&env);
+        let mut admins = soroban_sdk::Vec::new(&env);
+        admins.push_back(admin.clone());
+        admins.push_back(admin2.clone());
+        admins.push_back(admin3.clone());
+        client.init_multisig(&admin, &admins, &3);
 
         let action = crate::types::AdminAction::TransferAdmin(Address::generate(&env));
         let proposal_id = client.propose_action(&admin, &action);
@@ -766,7 +829,7 @@ mod tests {
     fn altered_force_release_shipment_id_produces_digest_mismatch() {
         let (env, client, admin, _admin2) = setup_multisig();
 
-        let original_id: u64 = 1;
+        let original_id: u64 = create_real_shipment(&env, &client, &admin);
         let tampered_id: u64 = 999;
 
         let original_action =
@@ -797,8 +860,8 @@ mod tests {
     fn altered_force_refund_shipment_id_produces_digest_mismatch() {
         let (env, client, admin, _admin2) = setup_multisig();
 
-        let original_id: u64 = 42;
-        let tampered_id: u64 = 1;
+        let original_id: u64 = create_real_shipment(&env, &client, &admin);
+        let tampered_id: u64 = 999_999;
 
         let original_action =
             crate::types::AdminAction::ForceRefund(original_id, test_reason_hash(&env));
@@ -829,7 +892,7 @@ mod tests {
     fn swapped_action_variant_produces_digest_mismatch() {
         let (env, client, admin, _admin2) = setup_multisig();
 
-        let shipment_id: u64 = 7;
+        let shipment_id: u64 = create_real_shipment(&env, &client, &admin);
         let original_action =
             crate::types::AdminAction::ForceRelease(shipment_id, test_reason_hash(&env));
         let swapped_action =
@@ -942,8 +1005,15 @@ mod tests {
     fn digest_mismatch_detectable_for_zero_shipment_id_substitution() {
         let (env, client, admin, _admin2) = setup_multisig();
 
-        let original_action = crate::types::AdminAction::ForceRelease(0, test_reason_hash(&env));
-        let tampered_action = crate::types::AdminAction::ForceRelease(1, test_reason_hash(&env));
+        // #1372 made propose_action require the target shipment to exist;
+        // use a real id for the proposed action and keep the tampered
+        // comparison id arbitrary since compute_proposal_digest is pure and
+        // never calls propose_action.
+        let real_id = create_real_shipment(&env, &client, &admin);
+        let original_action =
+            crate::types::AdminAction::ForceRelease(real_id, test_reason_hash(&env));
+        let tampered_action =
+            crate::types::AdminAction::ForceRelease(real_id + 1, test_reason_hash(&env));
 
         let proposal_id = client.propose_action(&admin, &original_action);
         let stored = client.get_proposal_action_digest(&proposal_id);
@@ -951,7 +1021,7 @@ mod tests {
 
         assert_ne!(
             stored.digest, tampered,
-            "ForceRelease(0) and ForceRelease(1) must produce different digests"
+            "ForceRelease with different shipment ids must produce different digests"
         );
     }
 
@@ -961,10 +1031,15 @@ mod tests {
     fn digest_mismatch_detectable_for_max_shipment_id_substitution() {
         let (env, client, admin, _admin2) = setup_multisig();
 
+        // #1372 made propose_action require the target shipment to exist;
+        // use a real id for the proposed action (digest serialization of
+        // u64::MAX itself is exercised below via compute_proposal_digest,
+        // which is pure and never calls propose_action).
+        let real_id = create_real_shipment(&env, &client, &admin);
         let original_action =
-            crate::types::AdminAction::ForceRefund(u64::MAX, test_reason_hash(&env));
+            crate::types::AdminAction::ForceRefund(real_id, test_reason_hash(&env));
         let tampered_action =
-            crate::types::AdminAction::ForceRefund(u64::MAX - 1, test_reason_hash(&env));
+            crate::types::AdminAction::ForceRefund(u64::MAX, test_reason_hash(&env));
 
         let proposal_id = client.propose_action(&admin, &original_action);
         let stored = client.get_proposal_action_digest(&proposal_id);
@@ -972,7 +1047,7 @@ mod tests {
 
         assert_ne!(
             stored.digest, tampered,
-            "ForceRefund(u64::MAX) and ForceRefund(u64::MAX - 1) must produce different digests"
+            "ForceRefund with a different shipment id (including u64::MAX) must produce a different digest"
         );
     }
 
@@ -1210,7 +1285,8 @@ mod tests {
         client.init_multisig(&admin, &admins, &3);
 
         // Create first proposal (ForceRelease)
-        let action1 = crate::types::AdminAction::ForceRelease(42u64, test_reason_hash(&env));
+        let shipment_id = create_real_shipment(&env, &client, &admin);
+        let action1 = crate::types::AdminAction::ForceRelease(shipment_id, test_reason_hash(&env));
         let proposal1_id = client.propose_action(&admin, &action1);
 
         // Create second proposal (TransferAdmin)
@@ -1381,7 +1457,7 @@ mod tests {
         client.init_multisig(&admin, &admins, &2);
 
         // Create ForceRelease proposal
-        let shipment_id = 42u64;
+        let shipment_id = create_real_shipment(&env, &client, &admin);
         let action = crate::types::AdminAction::ForceRelease(shipment_id, test_reason_hash(&env));
         let proposal_id = client.propose_action(&admin, &action);
 
@@ -1413,7 +1489,7 @@ mod tests {
         client.init_multisig(&admin, &admins, &2);
 
         // Create ForceRefund proposal
-        let shipment_id = 99u64;
+        let shipment_id = create_real_shipment(&env, &client, &admin);
         let action = crate::types::AdminAction::ForceRefund(shipment_id, test_reason_hash(&env));
         let proposal_id = client.propose_action(&admin, &action);
 

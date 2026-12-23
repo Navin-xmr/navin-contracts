@@ -46,6 +46,8 @@ pub enum AuditEventType {
     CarrierSuspended,
     /// Carrier reactivated
     CarrierReactivated,
+    /// Audit entries cleaned up by admin
+    AuditCleanup,
 }
 
 /// Audit log entry for role and permission changes
@@ -60,6 +62,8 @@ pub struct AuditLogEntry {
     pub actor: Address,
     /// Target of the action (user whose role changed)
     pub target: Address,
+    /// Role affected by the action (when applicable)
+    pub target_role: Option<Role>,
     /// Timestamp of the event
     pub timestamp: u64,
     /// Role involved in the action, when the entry records a role change.
@@ -94,6 +98,7 @@ pub fn log_role_assigned(
         event_type: AuditEventType::RoleAssigned,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -129,6 +134,7 @@ pub fn log_role_revoked(
         event_type: AuditEventType::RoleRevoked,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -164,6 +170,7 @@ pub fn log_role_suspended(
         event_type: AuditEventType::RoleSuspended,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -199,6 +206,7 @@ pub fn log_role_reactivated(
         event_type: AuditEventType::RoleReactivated,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -240,6 +248,27 @@ pub fn log_admin_transferred(
     emit_audit_event(env, &entry);
 
     Ok(entry_id)
+}
+
+/// Complete an admin transfer to `new_admin`: sets the admin, assigns the
+/// company role, clears any pending single-admin `ProposedAdmin` proposal,
+/// emits the transfer event and writes the audit entry.
+///
+/// Used by both `accept_admin_transfer` and the `TransferAdmin` multisig
+/// action so a multisig-executed transfer can't leave a stale
+/// `ProposedAdmin` behind for an earlier, unrelated proposal to later claim
+/// via `accept_admin_transfer`, and so every transfer path is audited.
+pub fn complete_admin_transfer(env: &Env, new_admin: &Address) -> Result<(), NavinError> {
+    let old_admin = crate::storage::get_admin(env);
+
+    crate::storage::set_admin(env, new_admin);
+    crate::storage::set_company_role(env, new_admin);
+    crate::storage::clear_proposed_admin(env);
+
+    crate::events::emit_admin_transferred(env, &old_admin, new_admin);
+    log_admin_transferred(env, &old_admin, new_admin)?;
+
+    Ok(())
 }
 
 /// Log a carrier whitelist event
@@ -629,6 +658,19 @@ pub fn cleanup_audit_logs(
         .persistent()
         .set(&DataKey::AuditEntryCount, &live_count);
 
+    // Emit audit cleanup event when entries were removed, so indexers can
+    // mirror the deletion and keep their off-chain logs in sync.
+    if removed_count > 0 {
+        let cleanup_entry = AuditLogEntry {
+            entry_id: get_audit_entry_count(env),
+            event_type: AuditEventType::AuditCleanup,
+            actor: admin.clone(),
+            target: admin.clone(),
+            timestamp: env.ledger().timestamp(),
+        };
+        emit_audit_event(env, &cleanup_entry);
+    }
+
     Ok(removed_count)
 }
 
@@ -636,7 +678,18 @@ pub fn cleanup_audit_logs(
 // Internal helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Maximum allowed audit log entries in persistent storage before rejection.
+/// Extend the TTL of an audit persistent key using the configured shipment
+/// TTL threshold/extension. Shared with the circuit breaker so both modules
+/// use the same TTL policy for their persistent keys.
+pub(crate) fn extend_audit_key_ttl<T: Into<soroban_sdk::BytesN<32>>>(env: &Env, key: &T) {
+    let cfg = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        key,
+        cfg.shipment_ttl_threshold,
+        cfg.shipment_ttl_extension,
+    );
+}
+
 pub const MAX_AUDIT_LOG_ENTRIES: u32 = 1000;
 
 pub(crate) fn get_next_audit_entry_id(env: &Env) -> Result<u64, NavinError> {
@@ -666,15 +719,19 @@ pub(crate) fn get_audit_entry_id_limit(env: &Env) -> u64 {
 
 fn increment_audit_entry_count(env: &Env, entry_id: u64) {
     let count = get_audit_entry_count(env);
+    let live_key = AuditKey::LiveEntryAt(count);
     env.storage()
         .persistent()
-        .set(&AuditKey::LiveEntryAt(count), &entry_id);
+        .set(&live_key, &entry_id);
+    extend_audit_key_ttl(env, &live_key);
     env.storage()
         .persistent()
         .set(&DataKey::AuditEntryCount, &count.saturating_add(1));
+    extend_audit_key_ttl(env, &DataKey::AuditEntryCount);
     env.storage()
         .persistent()
         .set(&AuditKey::NextEntryId, &entry_id.saturating_add(1));
+    extend_audit_key_ttl(env, &AuditKey::NextEntryId);
 }
 
 fn ensure_audit_index(env: &Env) {
@@ -736,7 +793,17 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
         AuditEventType::CompanyReactivated => crate::event_topics::AUDIT_COMPANY_REACTIVATED,
         AuditEventType::CarrierSuspended => crate::event_topics::AUDIT_CARRIER_SUSPENDED,
         AuditEventType::CarrierReactivated => crate::event_topics::AUDIT_CARRIER_REACTIVATED,
+        AuditEventType::AuditCleanup => crate::event_topics::AUDIT_CLEANUP,
     };
+
+    // Serialize target_role to a symbol for the event payload (None => "None")
+    let role_symbol = entry.target_role.as_ref().map(|r| match r {
+        Role::Company => soroban_sdk::Symbol::new(env, "Company"),
+        Role::Carrier => soroban_sdk::Symbol::new(env, "Carrier"),
+        Role::Guardian => soroban_sdk::Symbol::new(env, "Guardian"),
+        Role::Operator => soroban_sdk::Symbol::new(env, "Operator"),
+        Role::Unassigned => soroban_sdk::Symbol::new(env, "Unassigned"),
+    });
 
     env.events().publish(
         (soroban_sdk::Symbol::new(env, event_type),),
@@ -744,6 +811,7 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
             entry.entry_id,
             entry.actor.clone(),
             entry.target.clone(),
+            role_symbol,
             entry.timestamp,
             entry.role.clone(),
         ),
