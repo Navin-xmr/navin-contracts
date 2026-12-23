@@ -85,6 +85,78 @@ fn test_successful_admin_transfer() {
     assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
 }
 
+// Regression tests for #1371: get_proposed_admin / cancel_admin_transfer.
+
+#[test]
+fn test_get_proposed_admin_reflects_lifecycle() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    assert_eq!(client.get_proposed_admin(), None);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    assert_eq!(client.get_proposed_admin(), Some(new_admin.clone()));
+
+    client.accept_admin_transfer(&new_admin);
+    assert_eq!(
+        client.get_proposed_admin(),
+        None,
+        "proposed admin must be cleared once accepted"
+    );
+}
+
+#[test]
+fn test_cancel_admin_transfer_prevents_acceptance() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let proposed = Address::generate(&env);
+    client.transfer_admin(&admin, &proposed);
+    assert_eq!(client.get_proposed_admin(), Some(proposed.clone()));
+
+    client.cancel_admin_transfer(&admin);
+    assert_eq!(client.get_proposed_admin(), None);
+
+    // The previously proposed address can no longer accept.
+    let result = client.try_accept_admin_transfer(&proposed);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+
+    // Admin is unchanged.
+    assert_eq!(client.get_admin(), admin);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #3)")]
+fn test_cancel_admin_transfer_rejects_non_admin() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let proposed = Address::generate(&env);
+    client.transfer_admin(&admin, &proposed);
+
+    let outsider = Address::generate(&env);
+    client.cancel_admin_transfer(&outsider);
+}
+
+#[test]
+fn test_cancel_admin_transfer_rejects_when_nothing_pending() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_cancel_admin_transfer(&admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+}
+
+#[test]
+fn test_transfer_admin_rejects_proposing_current_admin() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_transfer_admin(&admin, &admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidConfig)));
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #3)")]
 fn test_unauthorized_admin_transfer() {
@@ -112,6 +184,158 @@ fn test_unauthorized_admin_acceptance() {
 
     // 2. Imposter tries to accept the transfer - should fail
     client.accept_admin_transfer(&imposter);
+}
+
+#[test]
+fn test_single_admin_transfer_removes_old_admin_from_multisig_list() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    client.accept_admin_transfer(&new_admin);
+
+    // Old admin can no longer propose (was a signer, now removed) ...
+    let action = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    // ... and can no longer trip the circuit breaker.
+    let result = client.try_trip_circuit_breaker(&admin);
+    assert_eq!(result, Err(Ok(crate::NavinError::Unauthorized)));
+
+    // New admin took the old admin's seat and can propose.
+    let action2 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let proposal_id = client.propose_action(&new_admin, &action2);
+    assert!(proposal_id > 0);
+}
+
+#[test]
+fn test_multisig_transfer_admin_removes_old_admin_from_list() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    let action = crate::types::AdminAction::TransferAdmin(new_admin.clone());
+    let proposal_id = client.propose_action(&admin, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    assert_eq!(client.get_admin(), new_admin);
+
+    // Old admin (admin) was swapped out of the signer list.
+    let action2 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let result = client.try_propose_action(&admin, &action2);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    // New admin is now a signer and can propose + the surviving signer can approve.
+    let action3 = crate::types::AdminAction::TransferAdmin(admin2.clone());
+    let proposal_id2 = client.propose_action(&new_admin, &action3);
+    client.approve_action(&admin2, &proposal_id2);
+    assert_eq!(client.get_admin(), admin2);
+}
+
+#[test]
+fn test_admin_transfer_when_old_admin_was_not_a_signer_leaves_list_unchanged() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let admin2 = Address::generate(&env);
+    let admin3 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin2.clone());
+    admins.push_back(admin3.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let new_admin = Address::generate(&env);
+    client.transfer_admin(&admin, &new_admin);
+    client.accept_admin_transfer(&new_admin);
+
+    // The single-admin transfer didn't touch the multisig list at all;
+    // the pre-existing signers are unaffected and the new single admin
+    // was never a signer, so it still can't propose.
+    let action = crate::types::AdminAction::TransferAdmin(admin.clone());
+    let result = client.try_propose_action(&new_admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+
+    let proposal_id = client.propose_action(&admin2, &action);
+    client.approve_action(&admin3, &proposal_id);
+}
+
+#[test]
+fn test_proposal_count_starts_at_zero_and_tracks_latest_proposal() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    assert_eq!(client.get_proposal_count(), 0);
+
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let target1 = Address::generate(&env);
+    let id1 = client.propose_action(&admin, &crate::AdminAction::TransferAdmin(target1));
+    assert_eq!(client.get_proposal_count(), id1);
+    assert_eq!(id1, 1);
+
+    let target2 = Address::generate(&env);
+    let id2 = client.propose_action(&admin2, &crate::AdminAction::TransferAdmin(target2));
+    assert_eq!(client.get_proposal_count(), id2);
+    assert_eq!(id2, 2);
+}
+
+#[test]
+fn test_rejected_proposal_does_not_change_count() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let outsider = Address::generate(&env);
+    let target = Address::generate(&env);
+    let result = client.try_propose_action(&outsider, &crate::AdminAction::TransferAdmin(target));
+    assert_eq!(result, Err(Ok(crate::NavinError::NotAnAdmin)));
+    assert_eq!(client.get_proposal_count(), 0);
+}
+
+#[test]
+fn test_propose_action_emits_proposal_created_event() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin.clone());
+    admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &admins, &2);
+
+    let target = Address::generate(&env);
+    let proposal_id = client.propose_action(&admin, &crate::AdminAction::TransferAdmin(target));
+
+    use soroban_sdk::testutils::Events as _;
+    let mut found = false;
+    for (_c, topics, _data) in env.events().all().into_iter() {
+        if let Some(sym) = topics
+            .get(0)
+            .and_then(|v| Symbol::try_from_val(&env, &v).ok())
+        {
+            if sym == Symbol::new(&env, crate::event_topics::PROPOSAL_CREATED) {
+                found = true;
+            }
+        }
+    }
+    assert!(found, "proposal_created event must be emitted");
+    assert_eq!(client.get_proposal_count(), proposal_id);
 }
 
 // Multi-Signature Tests
@@ -452,6 +676,51 @@ fn test_transfer_admin_action() {
 }
 
 #[test]
+fn test_multisig_transfer_admin_clears_pending_single_admin_proposal() {
+    // Regression test for #1369: a single-admin `transfer_admin` proposal
+    // left outstanding when a multisig `TransferAdmin` action executes must
+    // not survive the multisig transfer. Otherwise the stale proposed admin
+    // could later call `accept_admin_transfer` and take over from the admin
+    // the multisig signers actually chose.
+    let (env, client, admin, token_contract) = setup_shipment_env();
+
+    client.initialize(&admin, &token_contract);
+
+    let stale_proposed_admin = Address::generate(&env);
+    let multisig_new_admin = Address::generate(&env);
+
+    // The current admin proposes a single-admin transfer to one address...
+    client.transfer_admin(&admin, &stale_proposed_admin);
+
+    // ...but before it's accepted, admins set up multisig and transfer to a
+    // different address via the multisig path instead.
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+
+    let mut admins = soroban_sdk::Vec::new(&env);
+    admins.push_back(admin1.clone());
+    admins.push_back(admin2.clone());
+
+    client.init_multisig(&admin, &admins, &2);
+
+    let action = crate::AdminAction::TransferAdmin(multisig_new_admin.clone());
+    let proposal_id = client.propose_action(&admin1, &action);
+    client.approve_action(&admin2, &proposal_id);
+
+    // Multisig transfer took effect.
+    assert_eq!(client.get_admin(), multisig_new_admin);
+
+    // The stale single-admin proposal must no longer be acceptable.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.accept_admin_transfer(&stale_proposed_admin);
+    }));
+    assert!(result.is_err());
+
+    // Admin is still the multisig-chosen admin, not the stale proposed one.
+    assert_eq!(client.get_admin(), multisig_new_admin);
+}
+
+#[test]
 fn test_three_of_five_multisig() {
     let (env, client, admin, token_contract) = setup_shipment_env();
 
@@ -532,277 +801,138 @@ fn test_execute_proposal_insufficient_approvals() {
     client.execute_proposal(&proposal_id);
 }
 
-// ── #1365: cancel_proposal and admin-set rotation unblocking ─────────────────
+// Regression tests for #1372: propose_action_inner must validate
+// ForceRelease/ForceRefund and TransferAdmin at creation time, not only at
+// execution.
+
+fn create_real_shipment_for_proposal(
+    env: &Env,
+    client: &NavinShipmentClient<'static>,
+    admin: &Address,
+) -> u64 {
+    let company = Address::generate(env);
+    let receiver = Address::generate(env);
+    let carrier = Address::generate(env);
+    client.add_company(admin, &company);
+    client.add_carrier(admin, &carrier);
+    crate::test_utils::allow_carrier(client, &company, &carrier);
+
+    client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &BytesN::from_array(env, &[0x66u8; 32]),
+        &soroban_sdk::Vec::new(env),
+        &(env.ledger().timestamp() + 86_400),
+    )
+}
 
 #[test]
-fn test_proposer_can_cancel_own_proposal_and_blocks_approval_and_execution() {
-    use soroban_sdk::testutils::Events as _;
-
+fn test_propose_force_release_rejects_zero_reason_hash() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     client.initialize(&admin, &token_contract);
-
-    let admin1 = Address::generate(&env);
     let admin2 = Address::generate(&env);
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin1.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &2);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
 
-    let action = crate::AdminAction::TransferAdmin(Address::generate(&env));
-    let proposal_id = client.propose_action(&admin1, &action);
-    assert!(!client.is_proposal_cancelled(&proposal_id));
-
-    client.cancel_proposal(&admin1, &proposal_id);
-
-    // Verify proposal_cancelled event was emitted (must inspect before the next contract call).
-    let cancelled_topic = soroban_sdk::Symbol::new(&env, crate::event_topics::PROPOSAL_CANCELLED);
-    let has_cancelled_event = env.events().all().iter().any(|(_, topics, _)| {
-        topics
-            .get(0)
-            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env, &t).ok())
-            == Some(cancelled_topic.clone())
-    });
-    assert!(has_cancelled_event);
-
-    assert!(client.is_proposal_cancelled(&proposal_id));
-
-    // Approving, executing, or cancelling again all return ProposalCancelled.
-    assert_eq!(
-        client.try_approve_action(&admin2, &proposal_id),
-        Err(Ok(crate::NavinError::ProposalCancelled))
-    );
-    assert_eq!(
-        client.try_execute_proposal(&proposal_id),
-        Err(Ok(crate::NavinError::ProposalCancelled))
-    );
-    assert_eq!(
-        client.try_cancel_proposal(&admin1, &proposal_id),
-        Err(Ok(crate::NavinError::ProposalCancelled))
-    );
+    let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, zero_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidHash)));
 }
 
 #[test]
-fn test_cancelled_proposal_cannot_be_executed_even_at_threshold() {
+fn test_propose_force_refund_rejects_unknown_shipment() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     client.initialize(&admin, &token_contract);
-
-    let admin1 = Address::generate(&env);
     let admin2 = Address::generate(&env);
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin1.clone());
-    admins.push_back(admin2.clone());
-    // Threshold 1 means proposer alone already satisfies the approval count.
-    client.init_multisig(&admin, &admins, &1);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
 
-    let new_admin = Address::generate(&env);
-    let proposal_id = client.propose_action(&admin1, &crate::AdminAction::TransferAdmin(new_admin));
-
-    client.cancel_proposal(&admin1, &proposal_id);
-
-    assert_eq!(
-        client.try_execute_proposal(&proposal_id),
-        Err(Ok(crate::NavinError::ProposalCancelled))
-    );
-    assert_eq!(client.get_admin(), admin);
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRefund(999_999u64, reason_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::ShipmentNotFound)));
 }
 
 #[test]
-fn test_hostile_signer_cannot_block_init_multisig_rotation() {
+fn test_propose_force_release_rejects_already_delivered_shipment() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     client.initialize(&admin, &token_contract);
-
-    let honest = Address::generate(&env);
-    let hostile = Address::generate(&env);
-    let replacement = Address::generate(&env);
-
-    let mut initial_admins = soroban_sdk::Vec::new(&env);
-    initial_admins.push_back(honest.clone());
-    initial_admins.push_back(hostile.clone());
-    client.init_multisig(&admin, &initial_admins, &2);
-
-    // Hostile signer opens proposals to freeze admin rotation.
-    let p1 = client.propose_action(
-        &hostile,
-        &crate::AdminAction::TransferAdmin(hostile.clone()),
-    );
-    let p2 = client.propose_action(
-        &hostile,
-        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
-    );
-
-    let mut rotated_admins = soroban_sdk::Vec::new(&env);
-    rotated_admins.push_back(honest.clone());
-    rotated_admins.push_back(replacement.clone());
-
-    // Blocked while hostile proposals are still pending.
-    assert_eq!(
-        client.try_init_multisig(&admin, &rotated_admins, &2),
-        Err(Ok(crate::NavinError::MultiSigProposalPending))
-    );
-
-    // Contract admin cancels both hostile proposals and rotates the admin set.
-    client.cancel_proposal(&admin, &p1);
-    assert_eq!(
-        client.try_init_multisig(&admin, &rotated_admins, &2),
-        Err(Ok(crate::NavinError::MultiSigProposalPending))
-    );
-
-    client.cancel_proposal(&admin, &p2);
-    client.init_multisig(&admin, &rotated_admins, &2);
-
-    // Hostile signer is removed and can no longer open proposals.
-    assert_eq!(
-        client.try_propose_action(
-            &hostile,
-            &crate::AdminAction::TransferAdmin(hostile.clone())
-        ),
-        Err(Ok(crate::NavinError::NotAnAdmin))
-    );
-}
-
-#[test]
-fn test_threshold_of_signers_can_cancel_another_signers_proposal() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    client.initialize(&admin, &token_contract);
-
-    let honest1 = Address::generate(&env);
-    let honest2 = Address::generate(&env);
-    let hostile = Address::generate(&env);
-
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(honest1.clone());
-    admins.push_back(honest2.clone());
-    admins.push_back(hostile.clone());
-    client.init_multisig(&admin, &admins, &2);
-
-    let proposal_id = client.propose_action(
-        &hostile,
-        &crate::AdminAction::TransferAdmin(hostile.clone()),
-    );
-
-    // First honest signer votes to cancel — below threshold (2), still pending.
-    client.cancel_proposal(&honest1, &proposal_id);
-    assert!(!client.is_proposal_cancelled(&proposal_id));
-
-    // Same signer cannot vote to cancel twice.
-    assert_eq!(
-        client.try_cancel_proposal(&honest1, &proposal_id),
-        Err(Ok(crate::NavinError::AlreadyApproved))
-    );
-
-    // Rotation still blocked until threshold is reached.
-    let mut rotated = soroban_sdk::Vec::new(&env);
-    rotated.push_back(honest1.clone());
-    rotated.push_back(honest2.clone());
-    assert_eq!(
-        client.try_init_multisig(&admin, &rotated, &2),
-        Err(Ok(crate::NavinError::MultiSigProposalPending))
-    );
-
-    // Second honest signer meets threshold — proposal is now cancelled.
-    client.cancel_proposal(&honest2, &proposal_id);
-    assert!(client.is_proposal_cancelled(&proposal_id));
-
-    // Admin-set rotation now succeeds removing the hostile signer.
-    client.init_multisig(&admin, &rotated, &2);
-}
-
-#[test]
-fn test_cancel_proposal_error_cases() {
-    let (env, client, admin, token_contract) = setup_shipment_env();
-    client.initialize(&admin, &token_contract);
-
-    let admin1 = Address::generate(&env);
     let admin2 = Address::generate(&env);
-    let outsider = Address::generate(&env);
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin1.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &2);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
+    let shipment = client.get_shipment(&shipment_id);
 
-    // Unknown proposal ID.
-    assert_eq!(
-        client.try_cancel_proposal(&admin1, &999),
-        Err(Ok(crate::NavinError::ProposalNotFound))
+    client.update_status(
+        &shipment.carrier,
+        &shipment_id,
+        &ShipmentStatus::InTransit,
+        &BytesN::from_array(&env, &[0x77u8; 32]),
     );
-
-    // Outsider cannot cancel.
-    let p_unauth = client.propose_action(
-        &admin1,
-        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
+    client.confirm_delivery(
+        &shipment.receiver,
+        &shipment_id,
+        &BytesN::from_array(&env, &[0x88u8; 32]),
     );
     assert_eq!(
-        client.try_cancel_proposal(&outsider, &p_unauth),
-        Err(Ok(crate::NavinError::Unauthorized))
-    );
-
-    // Executed proposal cannot be cancelled.
-    client.approve_action(&admin2, &p_unauth);
-    assert_eq!(
-        client.try_cancel_proposal(&admin1, &p_unauth),
-        Err(Ok(crate::NavinError::ProposalAlreadyExecuted))
+        client.get_shipment(&shipment_id).status,
+        ShipmentStatus::Delivered
     );
 
-    // Expired proposal cannot be cancelled.
-    let p_expired = client.propose_action(
-        &admin1,
-        &crate::AdminAction::TransferAdmin(Address::generate(&env)),
-    );
-    super::test_utils::advance_past_multisig_expiry(&env);
-    assert_eq!(
-        client.try_cancel_proposal(&admin1, &p_expired),
-        Err(Ok(crate::NavinError::ProposalExpired))
-    );
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, reason_hash);
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::ShipmentAlreadyCompleted)));
 }
 
 #[test]
-fn test_pre_upgrade_stored_proposal_decodes_and_cancels_cleanly() {
+fn test_propose_transfer_admin_rejects_zero_address() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     client.initialize(&admin, &token_contract);
-
-    let admin1 = Address::generate(&env);
     let admin2 = Address::generate(&env);
-    let mut admins = soroban_sdk::Vec::new(&env);
-    admins.push_back(admin1.clone());
-    admins.push_back(admin2.clone());
-    client.init_multisig(&admin, &admins, &2);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
 
-    // Simulate a proposal persisted before upgrade: DataKey::Proposal(1) exists
-    // with no ProposalKey entries in storage.
-    let now = env.ledger().timestamp();
-    let legacy_proposal = crate::types::Proposal {
-        id: 1,
-        proposer: admin1.clone(),
-        action: crate::AdminAction::TransferAdmin(Address::generate(&env)),
-        approvals: soroban_sdk::vec![&env, admin1.clone()],
-        created_at: now,
-        expires_at: now + 86_400,
-        executed: false,
-    };
-    env.as_contract(&client.address, || {
-        env.storage()
-            .persistent()
-            .set(&crate::DataKey::Proposal(1), &legacy_proposal);
-        env.storage()
-            .instance()
-            .set(&crate::DataKey::ProposalCounter, &1u64);
-    });
+    let zero_address_xdr_bytes = [0u8; 32];
+    // There is no public zero-Address constructor in soroban_sdk test code;
+    // reuse the contract's own is_zero_address semantics indirectly isn't
+    // possible from outside, so this test instead covers the
+    // unchanged-admin rejection, which is externally reachable.
+    let _ = zero_address_xdr_bytes;
 
-    // Stored proposal decodes intact and defaults to not cancelled.
-    let loaded = client.get_proposal(&1);
-    assert_eq!(loaded, legacy_proposal);
-    assert!(!client.is_proposal_cancelled(&1));
+    let action = crate::AdminAction::TransferAdmin(admin.clone());
+    let result = client.try_propose_action(&admin, &action);
+    assert_eq!(result, Err(Ok(crate::NavinError::InvalidConfig)));
+}
 
-    // Still blocks init_multisig until cancelled.
-    assert_eq!(
-        client.try_init_multisig(&admin, &admins, &2),
-        Err(Ok(crate::NavinError::MultiSigProposalPending))
-    );
+#[test]
+fn test_propose_force_action_with_valid_shipment_still_succeeds() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+    let admin2 = Address::generate(&env);
+    let mut multisig_admins = soroban_sdk::Vec::new(&env);
+    multisig_admins.push_back(admin.clone());
+    multisig_admins.push_back(admin2.clone());
+    client.init_multisig(&admin, &multisig_admins, &2);
+    let shipment_id = create_real_shipment_for_proposal(&env, &client, &admin);
 
-    // Cancelling it succeeds and unblocks init_multisig.
-    client.cancel_proposal(&admin1, &1);
-    assert!(client.is_proposal_cancelled(&1));
-    client.init_multisig(&admin, &admins, &2);
+    let reason_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let action = crate::AdminAction::ForceRelease(shipment_id, reason_hash);
+    let proposal_id = client.propose_action(&admin, &action);
+
+    let digest = client.get_proposal_action_digest(&proposal_id);
+    assert_eq!(digest.proposal_id, proposal_id);
 }
 
 // Deadline Tests

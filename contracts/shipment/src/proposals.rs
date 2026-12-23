@@ -3,6 +3,7 @@
 //! Extracts proposal lifecycle, digestion, and execution helpers out of
 //! `lib.rs` while preserving the exact contract entrypoint signatures and ABI.
 
+use crate::audit;
 use crate::config;
 use crate::events;
 use crate::storage;
@@ -63,9 +64,42 @@ pub fn propose_action_inner(
     }
 
     // Validate action
-    if let AdminAction::Upgrade(hash) = action {
-        if hash.to_array() == [0u8; 32] {
-            return Err(NavinError::InvalidHash);
+    //
+    // #1372 — only Upgrade was validated here. A ForceRelease/ForceRefund
+    // with a zero reason hash, an unknown shipment id, or an already
+    // terminal/finalized shipment, or a TransferAdmin to the zero or
+    // unchanged admin address, was stored without complaint and failed
+    // only at execution — inside the last approver's own transaction, so
+    // that signer's approval reverted and was lost, leaving the proposal
+    // pending until it expired (and `init_multisig` returning
+    // `MultiSigProposalPending` meanwhile). TransferAdmin was worse:
+    // execution had no check at all, so an approved typo could leave the
+    // contract admin-less. The execution-time checks stay, since state can
+    // still change between proposal and execution.
+    match action {
+        AdminAction::Upgrade(hash) => {
+            if hash.to_array() == [0u8; 32] {
+                return Err(NavinError::InvalidHash);
+            }
+        }
+        AdminAction::TransferAdmin(new_admin) => {
+            if crate::is_zero_address(env, new_admin) {
+                return Err(NavinError::InvalidConfig);
+            }
+            if *new_admin == storage::get_admin(env) {
+                return Err(NavinError::InvalidConfig);
+            }
+        }
+        AdminAction::ForceRelease(shipment_id, reason_hash) | AdminAction::ForceRefund(shipment_id, reason_hash) => {
+            validation::validate_hash(reason_hash)?;
+            let shipment =
+                storage::get_shipment(env, *shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+            if shipment.finalized
+                || shipment.status == ShipmentStatus::Delivered
+                || shipment.status == ShipmentStatus::Cancelled
+            {
+                return Err(NavinError::ShipmentAlreadyCompleted);
+            }
         }
     }
 
@@ -91,10 +125,12 @@ pub fn propose_action_inner(
         created_at: now,
         expires_at,
         executed: false,
+        salted: salt.is_some(),
     };
 
     storage::set_proposal(env, &proposal);
     storage::set_proposal_counter(env, proposal_id);
+    storage::add_open_proposal_id(env, proposal_id);
     if let Some(salt) = &salt {
         storage::set_proposal_salt_used(env, salt, proposal_id, expires_at);
     }
@@ -110,6 +146,7 @@ pub fn propose_action_inner(
     storage::extend_proposal_ttl(env, proposal_id, expires_at);
 
     events::emit_proposal_digest(env, proposal_id, digest_hash, now);
+    events::emit_proposal_created(env, proposal_id, proposer, action, expires_at);
 
     Ok(proposal_id)
 }
@@ -271,6 +308,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
     // Mark as executed
     proposal.executed = true;
     storage::set_proposal(env, &proposal);
+    storage::remove_open_proposal_id(env, proposal_id);
 
     // Execute the action (clone action before matching to avoid move issues)
     let action = proposal.action.clone();
@@ -288,6 +326,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             let old_admin = storage::get_admin(env);
             storage::set_admin(env, &new_admin);
             storage::set_company_role(env, &new_admin);
+            crate::swap_admin_in_multisig_list(env, &old_admin, &new_admin);
             events::emit_admin_transferred(env, &old_admin, &new_admin);
         }
         AdminAction::ForceRelease(shipment_id, reason_hash) => {
@@ -317,6 +356,22 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             } else {
                 crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Delivered)?;
             }
+
+            let old_status = shipment.status.clone();
+            shipment.status = ShipmentStatus::Delivered;
+            shipment.updated_at = env.ledger().timestamp();
+            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
+
+            if old_status == ShipmentStatus::Disputed {
+                storage::clear_escrow_freeze_reason(env, shipment_id);
+            }
+
+            storage::decrement_status_count(env, &old_status);
+            storage::increment_status_count(env, &shipment.status);
+            storage::decrement_active_shipment_count(env, &shipment.sender);
+
+            crate::finalize_if_settled(env, &mut shipment);
+            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-release event with reason hash for audit trail
             events::emit_force_released(
@@ -354,6 +409,22 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             } else {
                 crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Cancelled)?;
             }
+
+            let old_status = shipment.status.clone();
+            shipment.status = ShipmentStatus::Cancelled;
+            shipment.updated_at = env.ledger().timestamp();
+            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
+
+            if old_status == ShipmentStatus::Disputed {
+                storage::clear_escrow_freeze_reason(env, shipment_id);
+            }
+
+            storage::decrement_status_count(env, &old_status);
+            storage::increment_status_count(env, &shipment.status);
+            storage::decrement_active_shipment_count(env, &shipment.sender);
+
+            crate::finalize_if_settled(env, &mut shipment);
+            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-refund event with reason hash for audit trail
             events::emit_force_refunded(

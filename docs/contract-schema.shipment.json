@@ -1094,7 +1094,7 @@
   },
   {
     "function_v0": {
-      "doc": "Cancel a shipment before it is delivered.\\nOnly the Company (sender) or Admin can cancel.\\nShipment must not be Delivered or Disputed.\\nIf escrow exists, triggers automatic refund to the Company.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Executing Company or Admin address.\\n* `shipment_id` - ID specifying cancelled shipment instance.\\n* `reason_hash` - The mapped hash associated to the cancellation context.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on cancellation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If reason_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If tracking context is invalid list element.\\n* `NavinError::Unauthorized` - If called by unauthorized accounts.\\n* `NavinError::ShipmentAlreadyCompleted` - If tracking context specified reached terminal states.\\n\\n# Examples\\n```rust\\n// contract.cancel_shipment(&env, &admin, 1, &hash);\\n```",
+      "doc": "Cancel a shipment before it is delivered.\\nOnly the Company (sender) or Admin can cancel.\\nShipment must not be Delivered or Disputed.\\nIf escrow exists, triggers automatic refund to the Company.\\nEmits `shipment_cancelled` and a `StatusChanged` notification (carrying\\n`reason_hash`) to the receiver and the carrier, with or without escrow.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Executing Company or Admin address.\\n* `shipment_id` - ID specifying cancelled shipment instance.\\n* `reason_hash` - The mapped hash associated to the cancellation context.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on cancellation.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If reason_hash is all zeros.\\n* `NavinError::ShipmentNotFound` - If tracking context is invalid list element.\\n* `NavinError::Unauthorized` - If called by unauthorized accounts.\\n* `NavinError::ShipmentAlreadyCompleted` - If tracking context specified reached terminal states.\\n\\n# Examples\\n```rus",
       "name": "cancel_shipment",
       "inputs": [
         {
@@ -2381,7 +2381,7 @@
   },
   {
     "function_v0": {
-      "doc": "Attach evidence to an active shipment dispute.\\n\\nFollows the contract's hash-and-emit model: the evidence document is\\nheld off-chain and only its SHA-256 hash is recorded, giving each\\nsubmission a tamper-evident on-chain timestamp without storing the\\npayload. Entries are append-only and capped per shipment by\\n`ContractConfig::max_evidence_per_dispute`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Shipment sender, receiver or carrier.\\n* `shipment_id` - ID of the disputed shipment.\\n* `evidence_hash` - SHA-256 hash of the off-chain evidence document.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Zero-based index the evidence was stored at.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If `evidence_hash` is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinError::Unauthorized` - If caller is not involved in the shipment.\\n* `NavinError::InvalidStatus` - If the shipment is not currently `Disputed`.\\n* `NavinError::Evid",
+      "doc": "Attach evidence to an active shipment dispute.\\n\\nFollows the contract's hash-and-emit model: the evidence document is\\nheld off-chain and only its SHA-256 hash is recorded, giving each\\nsubmission a tamper-evident on-chain timestamp without storing the\\npayload. Each entry is stored as an `EvidenceRecord` holding the hash,\\nthe submitting party and the ledger timestamp, readable through\\n`get_dispute_evidence_records`. Entries are append-only and capped per\\nshipment by `ContractConfig::max_evidence_per_dispute`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `caller` - Shipment sender, receiver or carrier.\\n* `shipment_id` - ID of the disputed shipment.\\n* `evidence_hash` - SHA-256 hash of the off-chain evidence document.\\n\\n# Returns\\n* `Result<u32, NavinError>` - Zero-based index the evidence was stored at.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n* `NavinError::InvalidHash` - If `evidence_hash` is all zeros.\\n* `NavinError::ShipmentNotFound` - If shipment does not exist.\\n* `NavinErro",
       "name": "add_dispute_evidence",
       "inputs": [
         {
@@ -2478,6 +2478,49 @@
             "ok_type": {
               "bytes_n": {
                 "n": 32
+              }
+            },
+            "error_type": {
+              "udt": {
+                "name": "NavinError"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Read a page of evidence records attached to a shipment's dispute, in\\nsubmission order.\\n\\nEach record carries the evidence hash, the party that submitted it and\\nthe ledger timestamp of the submission. Entries stored before records\\nwere introduced have `submitter: None` and `timestamp: 0`.\\n\\n`limit` is capped at the contract's batch query limit\\n(`MAX_BATCH_QUERY_SIZE`). Returns an empty list if the dispute has no\\nevidence or if `offset` is at or past the end.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `shipment_id` - ID of the shipment.\\n* `offset` - Zero-based index of the first record to return.\\n* `limit` - Maximum number of records to return (capped at the batch query limit).\\n\\n# Returns\\n* `Result<Vec<EvidenceRecord>, NavinError>` - Evidence records in\\nsubmission (index) order.\\n\\n# Errors\\n* `NavinError::NotInitialized` - If contract is not initialized.\\n\\n# Examples\\n```rust\\n// let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);\\n```",
+      "name": "get_dispute_evidence_records",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "shipment_id",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "limit",
+          "type": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": {
+                  "udt": {
+                    "name": "EvidenceRecord"
+                  }
+                }
               }
             },
             "error_type": {
@@ -2679,7 +2722,7 @@
   },
   {
     "function_v0": {
-      "doc": "Emergency admin-only force-cancel for a shipment.\\n\\nThis is a privileged override that bypasses the normal cancellation rules.\\nIt can cancel a shipment in **any non-terminal state** (including Disputed),\\nand it requires a mandatory, non-zero `reason_hash` to ensure an immutable\\naudit trail is always present.\\n\\nEscrow behaviour is deterministic:\\n- If escrow is held, the full remaining balance is refunded to the company\\nvia the token contract before the shipment is marked Cancelled.\\n- If no escrow is held, the shipment is cancelled with no token transfer.\\n\\nOnly the single admin or a multi-sig admin (via `propose_action` /\\n`approve_action`) may call this function directly. Regular companies and\\ncarriers are rejected with `Unauthorized`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Admin address executing the force-cancel.\\n* `shipment_id` - ID of the shipment to force-cancel.\\n* `reason_hash` - Mandatory SHA-256 hash of the off-chain reason document.\\n\\n# Returns\\n* `Result<(), NavinError>` - Ok on success",
+      "doc": "Emergency admin-only force-cancel for a shipment.\\n\\nThis is a privileged override that bypasses the normal cancellation rules.\\nIt can cancel a shipment in **any non-terminal state** (including Disputed),\\nand it requires a mandatory, non-zero `reason_hash` to ensure an immutable\\naudit trail is always present.\\n\\nEscrow behaviour is deterministic:\\n- If escrow is held, the full remaining balance is refunded to the company\\nvia the token contract before the shipment is marked Cancelled.\\n- If no escrow is held, the shipment is cancelled with no token transfer.\\n\\nEmits `shipment_cancelled`, `force_cancelled`, and a `StatusChanged`\\nnotification (carrying `reason_hash`) to the sender, receiver and carrier.\\n\\nOnly the single admin or a multi-sig admin (via `propose_action` /\\n`approve_action`) may call this function directly. Regular companies and\\ncarriers are rejected with `Unauthorized`.\\n\\n# Arguments\\n* `env` - Execution environment.\\n* `admin` - Admin address executing the force-cancel.\\n* `shipment_id` - ID of the shipment ",
       "name": "force_cancel_shipment",
       "inputs": [
         {
@@ -5656,6 +5699,38 @@
             "doc": "Role was reactivated after suspension.",
             "name": "Reactivated"
           }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "One piece of dispute evidence: the off-chain document's hash, who\\nsubmitted it, and when.\\n\\nEntries written before submitter tracking was added were stored as a bare\\nhash; they read back with `submitter` set to `None` and `timestamp` set to\\n`0`, since that information was never recorded.\\n\\n# Examples\\n```rust\\n// let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);\\n```",
+      "lib": "",
+      "name": "EvidenceRecord",
+      "fields": [
+        {
+          "doc": "SHA-256 hash of the off-chain evidence document.",
+          "name": "hash",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          }
+        },
+        {
+          "doc": "Party that submitted the evidence, or `None` for a legacy entry.",
+          "name": "submitter",
+          "type": {
+            "option": {
+              "value_type": "address"
+            }
+          }
+        },
+        {
+          "doc": "Ledger timestamp (Unix seconds) at submission, or `0` for a legacy entry.",
+          "name": "timestamp",
+          "type": "u64"
         }
       ]
     }

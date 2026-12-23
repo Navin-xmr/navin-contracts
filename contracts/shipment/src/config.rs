@@ -8,7 +8,7 @@
 
 use crate::errors::NavinError;
 use crate::types::DataKey;
-use soroban_sdk::{contracttype, xdr::ToXdr, Address, BytesN, Env};
+use soroban_sdk::{contracttype, xdr::ToXdr, Address, BytesN, Env, Map, Symbol, TryFromVal, Val};
 
 /// Contract configuration parameters stored in instance storage.
 ///
@@ -64,6 +64,16 @@ pub struct ContractConfig {
     /// Default: 0 seconds (no grace period).
     pub deadline_grace_seconds: u64,
 
+    /// Lead time (in seconds) before a shipment's deadline when
+    /// `check_deadline_warning` may emit a `DeadlineApproaching` notice.
+    /// A warning fires once when `now < deadline` and
+    /// `now + deadline_warning_seconds >= deadline`.
+    ///
+    /// This is independent of `deadline_grace_seconds`, which controls how long
+    /// after the deadline `check_deadline` may expire the shipment.
+    /// Default: 86,400 seconds (24 hours).
+    pub deadline_warning_seconds: u64,
+
     /// Duration (in seconds) for which an action hash is held in temporary
     /// storage to reject duplicate external triggers.
     /// Default: 300 seconds (5 minutes).
@@ -84,10 +94,8 @@ pub struct ContractConfig {
     /// Default: 255 milestones per shipment.
     pub max_milestones_per_shipment: u32,
 
-    /// Maximum number of note events allowed per shipment.
-    /// Bounds the size of the append-only note log for payload growth control.
-    /// Must be >= 1 and <= 1000.
-    /// Default: 255 notes per shipment.
+    /// Reserved legacy field retained to preserve stored config layout. It has no effect.
+    /// Do not use for new note functionality.
     pub max_notes_per_shipment: u32,
 
     /// Maximum number of evidence hashes allowed per dispute (per shipment).
@@ -149,6 +157,7 @@ impl Default for ContractConfig {
             multisig_max_admins: 10,             // 10 admins
             proposal_expiry_seconds: 604_800,    // 7 days
             deadline_grace_seconds: 0,           // no grace period
+            deadline_warning_seconds: 86_400,    // 24-hour warning window
             idempotency_window_seconds: 300,     // 5 minutes
             auto_dispute_breach: false,          // disabled by default
             max_milestones_per_shipment: 255,    // 255 milestones
@@ -166,11 +175,88 @@ impl Default for ContractConfig {
 /// Retrieve the contract configuration from instance storage.
 ///
 /// If no configuration has been set, returns the default configuration.
+/// Decodes field-by-field so configs stored by older contract versions
+/// (missing newly added fields) load with defaults for missing fields.
 pub fn get_config(env: &Env) -> ContractConfig {
-    env.storage()
+    let raw: Option<Map<Symbol, Val>> = env
+        .storage()
         .instance()
-        .get(&DataKey::ContractConfig)
-        .unwrap_or_default()
+        .try_get(&DataKey::ContractConfig)
+        .ok()
+        .flatten();
+    let Some(raw) = raw else {
+        return ContractConfig::default();
+    };
+
+    let defaults = ContractConfig::default();
+    let get_u32 = |name: &str, default: u32| -> u32 {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| u32::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_u64 = |name: &str, default: u64| -> u64 {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| u64::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_bool = |name: &str, default: bool| -> bool {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| bool::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_opt_addr = |name: &str, default: Option<Address>| -> Option<Address> {
+        match raw.get(soroban_sdk::Symbol::new(env, name)) {
+            Some(v) => Option::<Address>::try_from_val(env, &v).unwrap_or(default),
+            None => default,
+        }
+    };
+
+    ContractConfig {
+        shipment_ttl_threshold: get_u32("shipment_ttl_threshold", defaults.shipment_ttl_threshold),
+        shipment_ttl_extension: get_u32("shipment_ttl_extension", defaults.shipment_ttl_extension),
+        min_status_update_interval: get_u64(
+            "min_status_update_interval",
+            defaults.min_status_update_interval,
+        ),
+        batch_operation_limit: get_u32("batch_operation_limit", defaults.batch_operation_limit),
+        max_metadata_entries: get_u32("max_metadata_entries", defaults.max_metadata_entries),
+        default_shipment_limit: get_u32("default_shipment_limit", defaults.default_shipment_limit),
+        multisig_min_admins: get_u32("multisig_min_admins", defaults.multisig_min_admins),
+        multisig_max_admins: get_u32("multisig_max_admins", defaults.multisig_max_admins),
+        proposal_expiry_seconds: get_u64(
+            "proposal_expiry_seconds",
+            defaults.proposal_expiry_seconds,
+        ),
+        deadline_grace_seconds: get_u64("deadline_grace_seconds", defaults.deadline_grace_seconds),
+        idempotency_window_seconds: get_u64(
+            "idempotency_window_seconds",
+            defaults.idempotency_window_seconds,
+        ),
+        auto_dispute_breach: get_bool("auto_dispute_breach", defaults.auto_dispute_breach),
+        max_milestones_per_shipment: get_u32(
+            "max_milestones_per_shipment",
+            defaults.max_milestones_per_shipment,
+        ),
+        max_notes_per_shipment: get_u32("max_notes_per_shipment", defaults.max_notes_per_shipment),
+        max_evidence_per_dispute: get_u32(
+            "max_evidence_per_dispute",
+            defaults.max_evidence_per_dispute,
+        ),
+        max_breaches_per_shipment: get_u32(
+            "max_breaches_per_shipment",
+            defaults.max_breaches_per_shipment,
+        ),
+        creation_quota_max: get_u32("creation_quota_max", defaults.creation_quota_max),
+        creation_quota_window_seconds: get_u64(
+            "creation_quota_window_seconds",
+            defaults.creation_quota_window_seconds,
+        ),
+        auto_mint_nft: get_bool("auto_mint_nft", defaults.auto_mint_nft),
+        settlement_nft_contract_id: get_opt_addr(
+            "settlement_nft_contract_id",
+            defaults.settlement_nft_contract_id,
+        ),
+    }
 }
 
 /// Store the contract configuration in instance storage.
@@ -274,6 +360,11 @@ pub fn validate_config(config: &ContractConfig) -> Result<(), &'static str> {
         return Err("deadline_grace_seconds must be <= 604,800 (7 days)");
     }
 
+    // Validate deadline warning window (must be enabled; min 1 minute, max 7 days)
+    if config.deadline_warning_seconds < 60 || config.deadline_warning_seconds > 604_800 {
+        return Err("deadline_warning_seconds must be >= 60 and <= 604,800 (7 days)");
+    }
+
     // Validate idempotency window (30 seconds minimum, 1 day maximum)
     if config.idempotency_window_seconds < 30 || config.idempotency_window_seconds > 86_400 {
         return Err("idempotency_window_seconds must be >= 30 and <= 86,400");
@@ -312,18 +403,19 @@ pub fn validate_config(config: &ContractConfig) -> Result<(), &'static str> {
 /// 8. multisig_max_admins (u32, 4 bytes, big-endian)
 /// 9. proposal_expiry_seconds (u64, 8 bytes, big-endian)
 /// 10. deadline_grace_seconds (u64, 8 bytes, big-endian)
-/// 11. idempotency_window_seconds (u64, 8 bytes, big-endian)
-/// 12. auto_dispute_breach (bool, 1 byte: 1 = true, 0 = false)
-/// 13. max_milestones_per_shipment (u32, 4 bytes, big-endian)
-/// 14. max_notes_per_shipment (u32, 4 bytes, big-endian)
-/// 15. max_evidence_per_dispute (u32, 4 bytes, big-endian)
-/// 16. max_breaches_per_shipment (u32, 4 bytes, big-endian)
-/// 17. creation_quota_max (u32, 4 bytes, big-endian)
-/// 18. creation_quota_window_seconds (u64, 8 bytes, big-endian)
-/// 19. auto_mint_nft (bool, 1 byte: 1 = true, 0 = false)
-/// 20. settlement_nft_contract_id (presence byte + SHA-256 of address XDR, 33 bytes)
+/// 11. deadline_warning_seconds (u64, 8 bytes, big-endian)
+/// 12. idempotency_window_seconds (u64, 8 bytes, big-endian)
+/// 13. auto_dispute_breach (bool, 1 byte: 1 = true, 0 = false)
+/// 14. max_milestones_per_shipment (u32, 4 bytes, big-endian)
+/// 15. max_notes_per_shipment (u32, 4 bytes, big-endian)
+/// 16. max_evidence_per_dispute (u32, 4 bytes, big-endian)
+/// 17. max_breaches_per_shipment (u32, 4 bytes, big-endian)
+/// 18. creation_quota_max (u32, 4 bytes, big-endian)
+/// 19. creation_quota_window_seconds (u64, 8 bytes, big-endian)
+/// 20. auto_mint_nft (bool, 1 byte: 1 = true, 0 = false)
+/// 21. settlement_nft_contract_id (presence byte + SHA-256 of address XDR, 33 bytes)
 ///
-/// Total: 123 bytes serialized, hashed to a 32-byte SHA-256 digest.
+/// Total: 131 bytes serialized, hashed to a 32-byte SHA-256 digest.
 ///
 /// Every field is serialized exactly once, in `ContractConfig` declaration
 /// order, so adding a field without extending the buffer here is caught by
@@ -334,7 +426,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     // `debug_assert` catches any drift between the two at test time instead
     // of panicking inside a contract call at runtime.
     //
-    // Layout (123 bytes):
+    // Layout (131 bytes):
     //   u32 shipment_ttl_threshold        4
     //   u32 shipment_ttl_extension        4
     //   u64 min_status_update_interval    8
@@ -345,6 +437,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     //   u32 multisig_max_admins           4
     //   u64 proposal_expiry_seconds       8
     //   u64 deadline_grace_seconds        8
+    //   u64 deadline_warning_seconds      8
     //   u64 idempotency_window_seconds    8
     //   bool auto_dispute_breach          1
     //   u32 max_milestones_per_shipment   4
@@ -355,7 +448,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     //   u64 creation_quota_window_seconds 8
     //   bool auto_mint_nft                1
     //   Option<Address> settlement_nft_contract_id 33
-    let mut bytes: [u8; 123] = [0; 123];
+    let mut bytes: [u8; 131] = [0; 131];
     let mut offset = 0;
 
     macro_rules! put_u32 {
@@ -387,6 +480,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     put_u32!(config.multisig_max_admins);
     put_u64!(config.proposal_expiry_seconds);
     put_u64!(config.deadline_grace_seconds);
+    put_u64!(config.deadline_warning_seconds);
     put_u64!(config.idempotency_window_seconds);
     put_bool!(config.auto_dispute_breach);
     put_u32!(config.max_milestones_per_shipment);
@@ -911,6 +1005,7 @@ mod tests {
             multisig_max_admins: 8,
             proposal_expiry_seconds: 864_000,
             deadline_grace_seconds: 43_200,
+            deadline_warning_seconds: 86_400,
             idempotency_window_seconds: 300,
             auto_dispute_breach: false,
             max_milestones_per_shipment: 100,
@@ -1002,6 +1097,7 @@ mod tests {
             multisig_max_admins: 2,
             proposal_expiry_seconds: 3_600,
             deadline_grace_seconds: 0,
+            deadline_warning_seconds: 60,
             idempotency_window_seconds: 0,
             auto_dispute_breach: false,
             max_milestones_per_shipment: 1,
@@ -1025,6 +1121,7 @@ mod tests {
             multisig_max_admins: 50,
             proposal_expiry_seconds: 2_592_000,
             deadline_grace_seconds: 604_800,
+            deadline_warning_seconds: 604_800,
             idempotency_window_seconds: 86_400,
             auto_dispute_breach: true,
             max_milestones_per_shipment: 1000,

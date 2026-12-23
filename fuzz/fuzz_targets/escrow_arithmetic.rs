@@ -39,12 +39,20 @@ fuzz_target!(|data: &[u8]| {
         Err(_) => assert!(a.checked_sub(b).is_none()),
     }
 
-    // Escrow subtraction must never produce a negative escrow balance.
+    // Escrow subtraction must succeed exactly when native checked
+    // subtraction yields a non-negative value, and must return that value.
+    let expected_escrow = a.checked_sub(b).filter(|diff| *diff >= 0);
     match fuzz_api::sub_escrow(a, b) {
-        Ok(diff) => assert!(diff >= 0),
-        Err(_) => { /* overflow or negative result correctly rejected */ }
+        Ok(diff) => assert_eq!(Some(diff), expected_escrow),
+        Err(_) => assert!(expected_escrow.is_none()),
     }
 
-    // Multiply-then-divide must never panic on overflow or division by zero.
-    let _ = fuzz_api::mul_div_i128(a, b, c);
+    // Multiply-then-divide must match `checked_mul` followed by
+    // `checked_div`: it returns an error exactly for a zero divisor, an
+    // overflowing product, or a product of `i128::MIN` divided by `-1`.
+    let expected_mul_div = a.checked_mul(b).and_then(|product| product.checked_div(c));
+    match fuzz_api::mul_div_i128(a, b, c) {
+        Ok(result) => assert_eq!(Some(result), expected_mul_div),
+        Err(_) => assert!(expected_mul_div.is_none()),
+    }
 });

@@ -1,5 +1,5 @@
-use crate::storage;
 use crate::types::{DataKey, DisputeKey, ShipmentStatus};
+use crate::{config, storage};
 use soroban_sdk::{contracttype, Env, Vec};
 
 /// Reusable response object representing the state of the contract's health.
@@ -48,9 +48,23 @@ pub fn run_system_health_check_range(env: &Env, start_id: u64, limit: u64) -> Sy
                     if !is_terminal {
                         active_shipments_counted += 1;
 
-                        // Anomaly Check: Stuck InTransit past deadline
-                        if shipment.deadline < current_timestamp
-                            && shipment.status == ShipmentStatus::InTransit
+                        // Anomaly Check: any non-terminal shipment past its
+                        // expiry threshold (deadline + grace, the same value
+                        // `check_deadline` requires before it will expire the
+                        // shipment). `check_deadline` refuses Disputed, so a
+                        // disputed shipment is flagged as overdue but cannot be
+                        // expired with `check_deadline` until the dispute is
+                        // resolved; operators must resolve it first.
+                        let expiry_threshold = shipment
+                            .deadline
+                            .saturating_add(config::get_config(env).deadline_grace_seconds);
+                        let is_overdue = shipment.deadline < current_timestamp
+                            && current_timestamp >= expiry_threshold;
+                        if is_overdue
+                            && !matches!(
+                                shipment.status,
+                                ShipmentStatus::Disputed | ShipmentStatus::Cancelled
+                            )
                             && !anomalous_shipment_ids.contains(id)
                         {
                             anomalous_shipment_ids.push_back(id);

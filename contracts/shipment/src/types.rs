@@ -99,6 +99,9 @@ pub enum DataKey {
     ActorQuota(Address),
     /// Circuit breaker state for token transfers.
     CircuitBreakerState,
+    ManualCircuitBreakerTrip,
+    CompanyAuditEntryCount(Address),
+    CompanyAuditEntryTotal,
     /// Admin-configured circuit breaker thresholds. Absent means the built-in
     /// default is in effect.
     CircuitBreakerConfig,
@@ -139,6 +142,17 @@ pub enum DataKey {
     ArchivedShipment(u64),
     /// Per-shipment metadata key/value map, bounded by `ContractConfig::max_metadata_entries`.
     ShipmentMetadata(u64),
+    /// Bounded list of proposal IDs that may still be pending (not yet pruned).
+    /// Maintained on proposal creation/execution so re-init checks do not scan
+    /// the full proposal history.
+    OpenProposalIds,
+}
+
+/// Storage keys for dependency resolution markers.
+#[contracttype(export = false)]
+pub enum DependencyKey {
+    /// Persistent marker proving a shipment reached Delivered, even after archive expiry.
+    DeliveredMarker(u64),
 }
 
 /// Additional audit storage keys kept separate from [`DataKey`] because its
@@ -174,6 +188,32 @@ pub enum DisputeKey {
     Evidence(u64, u32),
     /// Per-party duplicate marker — (shipment_id, submitter, hash) -> bool.
     EvidenceSeen(u64, Address, BytesN<32>),
+    /// A full evidence record (hash, submitter, timestamp) —
+    /// (shipment_id, zero-based index). Entries written before records were
+    /// introduced live under `Evidence` as a bare hash instead.
+    EvidenceRecord(u64, u32),
+}
+
+/// One piece of dispute evidence: the off-chain document's hash, who
+/// submitted it, and when.
+///
+/// Entries written before submitter tracking was added were stored as a bare
+/// hash; they read back with `submitter` set to `None` and `timestamp` set to
+/// `0`, since that information was never recorded.
+///
+/// # Examples
+/// ```rust
+/// // let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);
+/// ```
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvidenceRecord {
+    /// SHA-256 hash of the off-chain evidence document.
+    pub hash: BytesN<32>,
+    /// Party that submitted the evidence, or `None` for a legacy entry.
+    pub submitter: Option<Address>,
+    /// Ledger timestamp (Unix seconds) at submission, or `0` for a legacy entry.
+    pub timestamp: u64,
 }
 
 /// Storage keys for settlement bookkeeping that do not fit in [`DataKey`].
@@ -852,6 +892,12 @@ pub struct Proposal {
     pub expires_at: u64,
     /// Whether the proposal has been executed.
     pub executed: bool,
+    /// Whether the proposal was created with `propose_action_with_salt`.
+    ///
+    /// Signers use this to pick the matching digest helper: a salted proposal
+    /// is verified with `compute_proposal_digest_with_salt`, an unsalted one
+    /// with `compute_proposal_digest`.
+    pub salted: bool,
 }
 
 /// Notification types for backend indexing and push notifications.

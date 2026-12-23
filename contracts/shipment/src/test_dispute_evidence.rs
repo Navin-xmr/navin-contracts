@@ -209,3 +209,104 @@ fn test_evidence_on_missing_shipment_is_shipment_not_found() {
         Err(Ok(NavinError::ShipmentNotFound))
     );
 }
+
+// ── Evidence records: submitter and timestamp (#1465) ─────────────────────────
+
+/// Records report the right submitter and ledger timestamp for entries from
+/// two different parties.
+#[test]
+fn test_evidence_records_store_submitter_and_timestamp() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let (env, client, admin, token) = setup();
+    let (id, _company, receiver, carrier) = disputed_shipment(&env, &client, &admin, &token);
+
+    let first = BytesN::from_array(&env, &[61u8; 32]);
+    let second = BytesN::from_array(&env, &[62u8; 32]);
+
+    env.ledger().set_timestamp(1_000);
+    client.add_dispute_evidence(&receiver, &id, &first);
+    env.ledger().set_timestamp(2_000);
+    client.add_dispute_evidence(&carrier, &id, &second);
+
+    let records = client.get_dispute_evidence_records(&id, &0, &10);
+    assert_eq!(records.len(), 2);
+
+    let r0 = records.get(0).unwrap();
+    assert_eq!(r0.hash, first);
+    assert_eq!(r0.submitter, Some(receiver));
+    assert_eq!(r0.timestamp, 1_000);
+
+    let r1 = records.get(1).unwrap();
+    assert_eq!(r1.hash, second);
+    assert_eq!(r1.submitter, Some(carrier));
+    assert_eq!(r1.timestamp, 2_000);
+
+    // The single-entry query keeps returning the bare hash.
+    assert_eq!(client.get_dispute_evidence(&id, &1), second);
+}
+
+/// The paged query returns entries in submission order, honours `offset`,
+/// and never returns more than the batch query cap.
+#[test]
+fn test_evidence_records_paging_is_ordered_and_capped() {
+    let (env, client, admin, token) = setup();
+    let (id, _company, receiver, _carrier) = disputed_shipment(&env, &client, &admin, &token);
+
+    // More entries than the batch cap (50); the per-party default (85) allows it.
+    const TOTAL: u32 = 60;
+    for i in 0..TOTAL {
+        let hash = BytesN::from_array(&env, &[(i + 1) as u8; 32]);
+        client.add_dispute_evidence(&receiver, &id, &hash);
+    }
+
+    let page = client.get_dispute_evidence_records(&id, &0, &u32::MAX);
+    assert_eq!(page.len(), 50, "page size must be capped at MAX_BATCH_QUERY_SIZE");
+    for (i, record) in page.iter().enumerate() {
+        assert_eq!(record.hash, BytesN::from_array(&env, &[(i + 1) as u8; 32]));
+    }
+
+    let tail = client.get_dispute_evidence_records(&id, &50, &50);
+    assert_eq!(tail.len(), TOTAL - 50);
+    assert_eq!(
+        tail.get(0).unwrap().hash,
+        BytesN::from_array(&env, &[51u8; 32])
+    );
+
+    assert_eq!(client.get_dispute_evidence_records(&id, &TOTAL, &10).len(), 0);
+    assert_eq!(client.get_dispute_evidence_records(&id, &0, &0).len(), 0);
+}
+
+/// An entry stored as a bare hash (before records existed) still reads back:
+/// through the paged query with no submitter and a zero timestamp, and
+/// through `get_dispute_evidence` as the hash.
+#[test]
+fn test_legacy_bare_hash_evidence_reads_back() {
+    use crate::types::DisputeKey;
+
+    let (env, client, admin, token) = setup();
+    let (id, _company, _receiver, _carrier) = disputed_shipment(&env, &client, &admin, &token);
+    let legacy = BytesN::from_array(&env, &[71u8; 32]);
+
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DisputeKey::Evidence(id, 0), &legacy);
+        env.storage()
+            .persistent()
+            .set(&DisputeKey::EvidenceCount(id), &1u32);
+    });
+
+    assert_eq!(client.get_dispute_evidence(&id, &0), legacy);
+    let records = client.get_dispute_evidence_records(&id, &0, &10);
+    assert_eq!(records.len(), 1);
+    let record = records.get(0).unwrap();
+    assert_eq!(record.hash, legacy);
+    assert_eq!(record.submitter, None);
+    assert_eq!(record.timestamp, 0);
+
+    assert_eq!(
+        client.try_get_dispute_evidence(&id, &1),
+        Err(Ok(NavinError::EvidenceNotFound))
+    );
+}
