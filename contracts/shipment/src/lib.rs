@@ -500,15 +500,22 @@ pub(crate) fn checked_sub_escrow(a: i128, b: i128) -> Result<i128, NavinError> {
 }
 
 /// Return whether the current ledger timestamp has reached or passed a
-/// shipment's effective expiry boundary (`deadline + deadline_grace_seconds`).
+/// shipment's effective expiry boundary (`deadline + grace + pauses since
+/// creation`). Time spent paused after shipment creation extends its deadline;
+/// pauses completed before creation do not. This keeps expiry paused for the
+/// duration in which delivery confirmation is disabled.
 ///
 /// Shared by `check_deadline` and `deposit_escrow` so both enforce the exact
 /// same expiry threshold and cannot drift apart (#1355).
 fn is_shipment_expired(env: &Env, shipment: &Shipment) -> bool {
     let config = config::get_config(env);
+    let paused_seconds_since_creation = storage::get_total_paused_seconds(env).saturating_sub(
+        storage::get_shipment_paused_seconds_at_creation(env, shipment.id),
+    );
     let expiry_threshold = shipment
         .deadline
-        .saturating_add(config.deadline_grace_seconds);
+        .saturating_add(config.deadline_grace_seconds)
+        .saturating_add(paused_seconds_since_creation);
     env.ledger().timestamp() >= expiry_threshold
 }
 
@@ -3062,6 +3069,7 @@ impl NavinShipment {
         };
 
         persist_shipment(&env, &shipment)?;
+        storage::set_shipment_paused_seconds_at_creation(&env, shipment_id);
         storage::set_shipment_counter(&env, shipment_id);
         storage::increment_status_count(&env, &ShipmentStatus::Created);
         storage::increment_active_shipment_count(&env, &sender);
@@ -3183,6 +3191,7 @@ impl NavinShipment {
             };
 
             persist_shipment(&env, &shipment)?;
+            storage::set_shipment_paused_seconds_at_creation(&env, shipment_id);
             storage::set_shipment_counter(&env, shipment_id);
             storage::increment_status_count(&env, &ShipmentStatus::Created);
             storage::increment_active_shipment_count(&env, &sender);

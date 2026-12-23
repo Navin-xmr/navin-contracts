@@ -71,6 +71,58 @@ mod tests {
     }
 
     #[test]
+    fn test_repeated_pause_and_unpause_calls_preserve_pause_duration() {
+        let (env, client, admin, token_contract) = setup_test_env();
+        client.initialize(&admin, &token_contract);
+
+        let start = env.ledger().timestamp();
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, start + 10);
+        client.pause(&admin);
+
+        assert_eq!(
+            env.as_contract(&client.address, || crate::storage::get_pause_started_at(
+                &env
+            )),
+            Some(start),
+            "a repeated pause must not reset the original pause start"
+        );
+
+        test_utils::set_ledger_time(&env, start + 20);
+        client.unpause(&admin);
+        assert_eq!(
+            env.as_contract(
+                &client.address,
+                || crate::storage::get_total_paused_seconds(&env)
+            ),
+            20
+        );
+
+        test_utils::set_ledger_time(&env, start + 30);
+        client.unpause(&admin);
+        assert_eq!(
+            env.as_contract(
+                &client.address,
+                || crate::storage::get_total_paused_seconds(&env)
+            ),
+            20,
+            "a repeated unpause must not count the same pause again"
+        );
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, start + 40);
+        client.unpause(&admin);
+        assert_eq!(
+            env.as_contract(
+                &client.address,
+                || crate::storage::get_total_paused_seconds(&env)
+            ),
+            30,
+            "a second pause should add only its own duration"
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "Error(Contract, #43)")]
     fn test_create_shipment_fails_when_paused() {
         let (env, client, admin, token_contract) = setup_test_env();

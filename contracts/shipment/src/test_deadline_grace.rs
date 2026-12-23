@@ -207,6 +207,62 @@ mod tests {
         );
     }
 
+    /// A pause spanning the deadline moves the expiry boundary by the full
+    /// duration during which delivery confirmation was disabled.
+    #[test]
+    fn pause_spanning_deadline_delays_expiry_until_paused_time_is_recovered() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+        let deadline = now + 100;
+        let id = create_with_deadline(&env, &client, &admin, 0x15, deadline);
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 150);
+        client.unpause(&admin);
+
+        assert!(
+            client.try_check_deadline(&id).is_err(),
+            "shipment must not expire immediately after a pause that crossed its deadline"
+        );
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Created);
+
+        // 150 seconds of pause time moves the zero-grace boundary to deadline + 150.
+        test_utils::set_ledger_time(&env, deadline + 150);
+        client.check_deadline(&id);
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Cancelled);
+    }
+
+    /// Separate pauses both contribute to the deadline extension, while a
+    /// pause that predates shipment creation does not.
+    #[test]
+    fn two_separate_pauses_extend_only_shipments_created_before_them() {
+        let (env, client, admin) = setup();
+        let now = env.ledger().timestamp();
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 10);
+        client.unpause(&admin);
+
+        let deadline = now + 100;
+        let id = create_with_deadline(&env, &client, &admin, 0x16, deadline);
+
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 40);
+        client.unpause(&admin);
+        client.pause(&admin);
+        test_utils::set_ledger_time(&env, now + 70);
+        client.unpause(&admin);
+
+        test_utils::set_ledger_time(&env, deadline + 59);
+        assert!(
+            client.try_check_deadline(&id).is_err(),
+            "only the 60 seconds of pauses after creation should extend this shipment"
+        );
+        test_utils::set_ledger_time(&env, deadline + 60);
+        client.check_deadline(&id);
+        assert_eq!(client.get_shipment(&id).status, ShipmentStatus::Cancelled);
+    }
+
     // ── Grace period change takes immediate effect ────────────────────────────
 
     /// Increasing the grace period prevents a previously-expired call from

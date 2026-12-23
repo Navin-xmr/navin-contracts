@@ -192,6 +192,17 @@ Append-only log of every `confirm_partial_delivery` hash for a shipment,
 bounded by `MAX_PARTIAL_DELIVERY_PROOFS`, plus the cumulative percentage
 confirmed via partial-delivery slices (`PartialPercent`).
 
+## `PauseKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `PauseKey::StartedAt` | Instance |
+| `PauseKey::TotalPausedSeconds` | Instance |
+| `PauseKey::ShipmentPausedSecondsAtCreation(u64)` | Persistent |
+
+The per-shipment snapshot is extended with the shipment TTL and purged when
+the shipment is archived.
+
 ## `GeofenceKey` (`types.rs`)
 
 | Key | Tier |
