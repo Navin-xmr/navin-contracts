@@ -2118,9 +2118,8 @@ impl NavinShipment {
     ///
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
-    /// `revoke_role` directly for the guardian address, after confirming that
-    /// the target holds the Guardian role.
-    pub fn remove_guardian(env: Env, admin: Address, guardian: Address) -> Result<(), NavinError> {
+    /// `revoke_role` directly for the guardian address.
+    pub fn remove_guardian(env: Env, _admin: Address, guardian: Address) -> Result<(), NavinError> {
         // Check that the guardian address holds the Guardian role before revoking.
         // Without this check `remove_guardian(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -2134,9 +2133,8 @@ impl NavinShipment {
     ///
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
-    /// `revoke_role` directly for the operator address, after confirming that
-    /// the target holds the Operator role.
-    pub fn remove_operator(env: Env, admin: Address, operator: Address) -> Result<(), NavinError> {
+    /// `revoke_role` directly for the operator address.
+    pub fn remove_operator(env: Env, _admin: Address, operator: Address) -> Result<(), NavinError> {
         // Check that the operator address holds the Operator role before revoking.
         // Without this check `remove_operator(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -3345,7 +3343,8 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_status(env: Env, shipment_id: u64) -> Result<ShipmentStatus, NavinError> {
         require_initialized(&env)?;
-        let shipment = get_shipment_for_read(&env, shipment_id)?;
+        let shipment =
+            storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
         Ok(shipment.status)
     }
 
@@ -4619,7 +4618,14 @@ impl NavinShipment {
             return Err(NavinError::InvalidTimestamp);
         }
 
-        events::emit_eta_updated(&env, shipment_id, shipment.status, eta_timestamp, &data_hash, &carrier);
+        events::emit_eta_updated(
+            &env,
+            shipment_id,
+            &shipment.status,
+            eta_timestamp,
+            &data_hash,
+            &carrier,
+        );
 
         Ok(())
     }
@@ -4704,7 +4710,14 @@ impl NavinShipment {
         // increments the milestone event count used by the payload-size guard
         // above — do not increment it again here, or every milestone would
         // consume two units of the configured budget instead of one.
-        events::emit_milestone_recorded(&env, shipment_id, &checkpoint, &data_hash, &carrier);
+        events::emit_milestone_recorded(
+            &env,
+            shipment_id,
+            &shipment.status,
+            &checkpoint,
+            &data_hash,
+            &carrier,
+        );
 
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
@@ -4923,7 +4936,14 @@ impl NavinShipment {
             // Emit one event per milestone (Hash-and-Emit pattern). This also
             // increments the milestone event count used by the payload-size
             // guard above — do not increment it again here.
-            events::emit_milestone_recorded(&env, shipment_id, &checkpoint, &data_hash, &carrier);
+            events::emit_milestone_recorded(
+                &env,
+                shipment_id,
+                &mut_shipment.status,
+                &checkpoint,
+                &data_hash,
+                &carrier,
+            );
 
             // Check for milestone-based payments
             let mut found_index = None;
@@ -6166,7 +6186,7 @@ impl NavinShipment {
         events::emit_handoff_milestone_recorded(
             &env,
             shipment_id,
-            shipment.status,
+            &shipment.status,
             &symbol_short!("handoff"),
             &handoff_hash,
             &current_carrier,
@@ -7682,6 +7702,7 @@ impl NavinShipment {
 
         events::emit_circuit_breaker_config_updated(
             &env,
+            &admin,
             config.failure_threshold,
             config.recovery_timeout,
             config.half_open_max_requests,

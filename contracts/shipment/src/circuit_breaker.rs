@@ -410,7 +410,7 @@ pub fn manual_trip(env: &Env, admin: &Address) {
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
-    crate::events::emit_circuit_breaker_opened(env, breaker.failure_count);
+    emit_breaker_opened_by_admin_event(env, breaker.failure_count, admin);
     let _ = admin;
 }
 
@@ -471,6 +471,34 @@ pub fn get_breaker_status(
     let recovery_time = breaker.get_recovery_time_remaining(config, current_time);
 
     (breaker.state, breaker.failure_count, recovery_time)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Internal helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
+    env.events().publish(
+        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (failure_count, env.ledger().timestamp()),
+    );
+}
+
+/// Emit `circuit_breaker_opened` naming the admin that opened the breaker.
+///
+/// Used by [`manual_trip`], where the actor is known.
+fn emit_breaker_opened_by_admin_event(env: &Env, failure_count: u32, admin: &Address) {
+    env.events().publish(
+        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (failure_count, env.ledger().timestamp(), admin.clone()),
+    );
+}
+
+fn emit_breaker_reset_event(env: &Env, admin: &Address) {
+    env.events().publish(
+        (soroban_sdk::Symbol::new(env, "circuit_breaker_reset"),),
+        (admin.clone(), env.ledger().timestamp()),
+    );
 }
 
 #[cfg(test)]

@@ -11,9 +11,7 @@
 mod tests {
     extern crate std;
 
-    use std::vec;
-    use std::vec::Vec;
-
+    use alloc::{vec, vec::Vec};
     use crate::error_map::{error_info, ErrorCategory, RetryGuidance};
     use crate::errors::NavinError;
     use std::vec;

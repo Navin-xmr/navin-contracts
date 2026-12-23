@@ -272,6 +272,7 @@ pub fn emit_proposal_cancelled(env: &Env, proposal_id: u64, cancelled_by: &Addre
 
 pub fn emit_circuit_breaker_config_updated(
     env: &Env,
+    admin: &Address,
     failure_threshold: u32,
     recovery_timeout: u64,
     half_open_max_requests: u32,
@@ -284,6 +285,7 @@ pub fn emit_circuit_breaker_config_updated(
     env.events().publish(
         (Symbol::new(env, crate::event_topics::CONFIG_UPDATED),),
         (
+            admin.clone(),
             Symbol::new(env, "circuit_breaker"),
             failure_threshold,
             recovery_timeout,
@@ -343,11 +345,12 @@ pub fn emit_status_updated(
 pub fn emit_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, checkpoint, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
     crate::storage::increment_milestone_event_count(env, shipment_id);
 }
 
@@ -365,7 +368,7 @@ pub fn emit_milestone_recorded(
 pub fn emit_handoff_milestone_recorded(
     env: &Env,
     shipment_id: u64,
-    status: ShipmentStatus,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
@@ -376,7 +379,7 @@ pub fn emit_handoff_milestone_recorded(
 fn publish_milestone_recorded(
     env: &Env,
     shipment_id: u64,
-    status: ShipmentStatus,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
@@ -385,7 +388,7 @@ fn publish_milestone_recorded(
         (Symbol::new(env, crate::event_topics::MILESTONE_RECORDED),),
         (
             shipment_id,
-            status,
+            status.clone(),
             data_hash.clone(),
             env.ledger().timestamp(),
             reporter.clone(),
@@ -1155,7 +1158,7 @@ pub fn emit_geofence_event(
 pub fn emit_eta_updated(
     env: &Env,
     shipment_id: u64,
-    status: ShipmentStatus,
+    status: &ShipmentStatus,
     new_eta: u64,
     data_hash: &BytesN<32>,
     actor: &Address,
@@ -1164,7 +1167,7 @@ pub fn emit_eta_updated(
         (Symbol::new(env, crate::event_topics::ETA_UPDATED),),
         (
             shipment_id,
-            status,
+            status.clone(),
             data_hash.clone(),
             env.ledger().timestamp(),
             actor.clone(),

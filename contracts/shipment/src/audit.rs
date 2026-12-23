@@ -66,6 +66,11 @@ pub struct AuditLogEntry {
     pub target_role: Option<Role>,
     /// Timestamp of the event
     pub timestamp: u64,
+    /// Role involved in the action, when the entry records a role change.
+    /// Only `Role*` event types carry a role; all other entry types store the
+    /// zero-initialised `Role` variant, so entries written before this field
+    /// existed (which lacked it entirely) read back without a panic.
+    pub role: Role,
 }
 
 /// Log a role assignment event
@@ -95,6 +100,7 @@ pub fn log_role_assigned(
         target: target.clone(),
         target_role: Some(role.clone()),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -130,6 +136,7 @@ pub fn log_role_revoked(
         target: target.clone(),
         target_role: Some(role.clone()),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -165,6 +172,7 @@ pub fn log_role_suspended(
         target: target.clone(),
         target_role: Some(role.clone()),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -200,6 +208,7 @@ pub fn log_role_reactivated(
         target: target.clone(),
         target_role: Some(role.clone()),
         timestamp,
+        role: role.clone(),
     };
 
     store_audit_entry(env, &entry);
@@ -232,6 +241,7 @@ pub fn log_admin_transferred(
         actor: old_admin.clone(),
         target: new_admin.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -287,6 +297,7 @@ pub fn log_carrier_whitelisted(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -321,6 +332,7 @@ pub fn log_carrier_unwhitelisted(
         actor: actor.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -353,6 +365,7 @@ pub fn log_company_suspended(
         actor: admin.clone(),
         target: company.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -385,6 +398,7 @@ pub fn log_company_reactivated(
         actor: admin.clone(),
         target: company.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -417,6 +431,7 @@ pub fn log_carrier_suspended(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -449,6 +464,7 @@ pub fn log_carrier_reactivated(
         actor: admin.clone(),
         target: carrier.clone(),
         timestamp,
+        role: Role::Unassigned,
     };
 
     store_audit_entry(env, &entry);
@@ -797,6 +813,7 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
             entry.target.clone(),
             role_symbol,
             entry.timestamp,
+            entry.role.clone(),
         ),
     );
 }
@@ -833,6 +850,7 @@ mod tests {
         let entry = AuditLogEntry {
             entry_id: 1,
             event_type: AuditEventType::RoleAssigned,
+            role: Role::Company,
             actor: Address::from_str(
                 &env,
                 "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
