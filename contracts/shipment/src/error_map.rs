@@ -378,6 +378,12 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             RetryAfterStateChange,
             "Shipment cannot transition to InTransit or Delivered because its prerequisite shipments are not yet completed.",
         ),
+        NavinError::DependencyNotDelivered => (
+            80,
+            InvalidState,
+            RetryAfterStateChange,
+            "A prerequisite shipment ended without delivery; remove or replace it before proceeding.",
+        ),
         NavinError::CircularDependency => (
             55,
             InvalidInput,
@@ -598,6 +604,7 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::InvalidTokenDecimals => symbol_short!("decimals"),
         NavinError::CreationQuotaExceeded => symbol_short!("quota"),
         NavinError::DependenciesNotMet => symbol_short!("depends"),
+        NavinError::DependencyNotDelivered => symbol_short!("dep_fail"),
         NavinError::CircularDependency => symbol_short!("circular"),
         NavinError::DuplicateDependency => symbol_short!("dup_dep"),
         NavinError::DependencyLimitExceeded => symbol_short!("dep_lim"),
@@ -713,7 +720,7 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         77 => error_info(NavinError::NftMintFailed),
         78 => error_info(NavinError::NftConfigurationFailed),
         79 => error_info(NavinError::SettlementNotFound),
-        80 => error_info(NavinError::ProposalCancelled),
+        80 => error_info(NavinError::DependencyNotDelivered),
         _ => ContractErrorInfo {
             code,
             category: ErrorCategory::InvalidInput,

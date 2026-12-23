@@ -123,6 +123,8 @@ pub enum NavinError {
     CreationQuotaExceeded = 53,
     /// Shipment cannot transition to a delivery state because its prerequisite shipments are not yet completed.
     DependenciesNotMet = 54,
+    /// A prerequisite shipment ended without delivery (cancelled or partially refunded).
+    DependencyNotDelivered = 80,
     /// A circular dependency was detected in the shipment prerequisites.
     CircularDependency = 55,
     /// Proposal salt was already used in a prior proposal; replay attack prevented.

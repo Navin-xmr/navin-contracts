@@ -1267,28 +1267,14 @@ pub fn emit_shipment_archived(env: &Env, shipment_id: u64, timestamp: u64) {
     );
 }
 
-/// Emits a `circuit_breaker_opened` event when the token-transfer circuit
-/// breaker trips to the open state.
-///
-/// Payload: `(failure_count, timestamp)`.
-///
-/// See `docs/events.md` for the full payload layout.
-pub fn emit_circuit_breaker_opened(env: &Env, failure_count: u32) {
+pub fn emit_shipment_dependency_removed(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+    company: &Address,
+) {
     env.events().publish(
-        (Symbol::new(env, crate::event_topics::CIRCUIT_BREAKER_OPENED),),
-        (failure_count, env.ledger().timestamp()),
-    );
-}
-
-/// Emits a `circuit_breaker_reset` event when an admin manually resets the
-/// circuit breaker to the closed state.
-///
-/// Payload: `(admin, timestamp)`.
-///
-/// See `docs/events.md` for the full payload layout.
-pub fn emit_circuit_breaker_reset(env: &Env, admin: &Address) {
-    env.events().publish(
-        (Symbol::new(env, crate::event_topics::CIRCUIT_BREAKER_RESET),),
-        (admin.clone(), env.ledger().timestamp()),
+        (Symbol::new(env, "dep_removed"),),
+        (dependent_id, prereq_id, company.clone()),
     );
 }

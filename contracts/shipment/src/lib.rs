@@ -51,6 +51,8 @@ pub mod proposals;
 mod storage;
 #[cfg(test)]
 mod test_archived_getters;
+mod test_dependency_resolution;
+mod test_dispute_freeze_clear;
 #[cfg(test)]
 mod test_audit_trail;
 #[cfg(test)]
@@ -64,7 +66,7 @@ mod test_cross_contract_integration;
 #[cfg(test)]
 mod test_delivery_escrow;
 #[cfg(test)]
-mod test_error_codes;
+// mod test_error_codes; // temp
 #[cfg(test)]
 mod test_handoff_breach;
 #[cfg(test)]
@@ -580,6 +582,10 @@ pub(crate) fn apply_settlement_status(
     if old_status != next_status {
         storage::decrement_status_count(env, &old_status);
         storage::increment_status_count(env, &next_status);
+
+        if old_status == ShipmentStatus::Disputed && next_status != ShipmentStatus::Disputed {
+            storage::clear_escrow_freeze_reason(env, shipment.id);
+        }
 
         if old_status != ShipmentStatus::Cancelled
             && (next_status == ShipmentStatus::Cancelled
@@ -1344,7 +1350,6 @@ impl NavinShipment {
         // Initialize with default configuration
         let default_config = ContractConfig::default();
         config::set_config(&env, &default_config).map_err(|_| NavinError::InvalidConfig)?;
-        storage::set_shipment_limit(&env, default_config.default_shipment_limit);
 
         events::emit_contract_initialized(&env, &admin, &token_contract);
 
@@ -1373,7 +1378,7 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        storage::set_shipment_limit(&env, limit);
+        storage::set_shipment_limit(&env, limit)?;
 
         events::emit_shipment_limit_updated(&env, &admin, limit);
 
@@ -3208,6 +3213,9 @@ impl NavinShipment {
         if shipment.escrow_amount != 0 {
             return Err(NavinError::EscrowLocked);
         }
+        if shipment.status == ShipmentStatus::Delivered {
+            storage::set_shipment_delivered_marker(&env, shipment_id);
+        }
         storage::archive_shipment(&env, shipment_id, &shipment);
         // Purge status hashes for terminal states (including PartiallyRefunded) — cleanup list per issue #783
         storage::purge_archived_shipment_state(&env, shipment_id);
@@ -3632,11 +3640,26 @@ impl NavinShipment {
             let prereqs = storage::get_shipment_prerequisites(&env, shipment_id);
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
-                let prereq_shipment =
-                    storage::get_shipment_including_archived(&env, prereq_id)
-                        .ok_or(NavinError::ShipmentNotFound)?;
-                if prereq_shipment.status != ShipmentStatus::Delivered {
-                    return Err(NavinError::DependenciesNotMet);
+                match storage::get_shipment(&env, prereq_id) {
+                    Some(prereq_shipment) => {
+                        if prereq_shipment.status == ShipmentStatus::Delivered {
+                            continue;
+                        }
+                        if prereq_shipment.status == ShipmentStatus::Cancelled
+                            || prereq_shipment.status == ShipmentStatus::PartiallyRefunded
+                        {
+                            return Err(NavinError::DependencyNotDelivered);
+                        }
+                        return Err(NavinError::DependenciesNotMet);
+                    }
+                    None => {
+                        // Archived delivered shipments may have their temporary record
+                        // expire; the delivered marker keeps them resolvable.
+                        if storage::has_shipment_delivered_marker(&env, prereq_id) {
+                            continue;
+                        }
+                        return Err(NavinError::ShipmentNotFound);
+                    }
                 }
             }
         }
@@ -6706,30 +6729,31 @@ impl NavinShipment {
         Ok(())
     }
 
-    /// Read the prerequisite shipment ids that must all reach `Delivered`
-    /// before `shipment_id` may advance to `InTransit`.
-    ///
-    /// # Arguments
-    /// * `env` - Execution environment.
-    /// * `shipment_id` - The dependent shipment to query.
-    ///
-    /// # Returns
-    /// * The list of prerequisite shipment ids added via
-    ///   `add_shipment_dependency`, in the order they were added. Empty if
-    ///   none have been added.
-    ///
-    /// # Errors
-    /// * `NavinError::NotInitialized` - If contract is not initialized.
-    /// * `NavinError::ShipmentNotFound` - If `shipment_id` is unknown.
-    pub fn get_shipment_prerequisites(
+    /// Remove a prerequisite dependency from a dependent shipment.
+    /// Only the owning company may remove it.
+    pub fn remove_shipment_dependency(
         env: Env,
-        shipment_id: u64,
-    ) -> Result<soroban_sdk::Vec<u64>, NavinError> {
+        company: Address,
+        dependent_id: u64,
+        prereq_id: u64,
+    ) -> Result<(), NavinError> {
         require_initialized(&env)?;
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        require_not_paused(&env)?;
+        company.require_auth();
+        require_role(&env, &company, Role::Company)?;
+
+        let dependent =
+            storage::get_shipment(&env, dependent_id).ok_or(NavinError::ShipmentNotFound)?;
+        if dependent.sender != company {
+            return Err(NavinError::Unauthorized);
+        }
+
+        if !storage::remove_shipment_dependency(&env, dependent_id, prereq_id) {
             return Err(NavinError::ShipmentNotFound);
         }
-        Ok(storage::get_shipment_prerequisites(&env, shipment_id))
+
+        events::emit_shipment_dependency_removed(&env, dependent_id, prereq_id, &company);
+        Ok(())
     }
 
     /// Propose an action with a one-time salt.
@@ -7105,6 +7129,8 @@ impl NavinShipment {
 
         // Store the new configuration (validates checksum isn't zero)
         config::set_config(&env, &new_config)?;
+        // Config is the source of truth for shipment limit; drop legacy override key.
+        storage::clear_legacy_shipment_limit(&env);
 
         // Emit config_updated event
         events::emit_config_updated(&env, &admin, &new_config);

@@ -890,6 +890,13 @@ pub fn set_escrow_freeze_reason(env: &Env, shipment_id: u64, reason: &EscrowFree
         .set(&escrow_freeze_reason_key(shipment_id), reason);
 }
 
+/// Clear the latest escrow freeze reason code for a shipment.
+pub fn clear_escrow_freeze_reason(env: &Env, shipment_id: u64) {
+    env.storage()
+        .persistent()
+        .remove(&escrow_freeze_reason_key(shipment_id));
+}
+
 /// Remove escrow for a shipment from persistent storage.
 ///
 /// # Arguments
@@ -1801,39 +1808,30 @@ pub fn decrement_status_count(env: &Env, status: &ShipmentStatus) {
 
 // ============= Shipment Limit Storage Functions =============
 
-/// Get the configurable limit on active shipments per company from instance storage.
-///
-/// # Arguments
-/// * `env` - The execution environment.
-///
-/// # Returns
-/// * `u32` - The maximum active shipments per company. Defaults to 100.
-///
-/// # Examples
-/// ```rust
-/// // let limit = storage::get_shipment_limit(&env);
-/// ```
+/// Get the configurable limit on active shipments per company.
+/// Prefers the legacy `ShipmentLimit` key for older deployments until it is
+/// migrated; otherwise reads the config field (single source of truth).
 pub fn get_shipment_limit(env: &Env) -> u32 {
-    env.storage()
-        .instance()
-        .get(&DataKey::ShipmentLimit)
-        .unwrap_or(100)
+    if let Some(limit) = env.storage().instance().get(&DataKey::ShipmentLimit) {
+        return limit;
+    }
+    crate::config::get_config(env).default_shipment_limit
 }
 
-/// Set the configurable limit on active shipments in instance storage.
-///
-/// # Arguments
-/// * `env` - The execution environment.
-/// * `limit` - The maximum number of active shipments allowed per company.
-///
-/// # Examples
-/// ```rust
-/// // storage::set_shipment_limit(&env, 200);
-/// ```
-pub fn set_shipment_limit(env: &Env, limit: u32) {
-    env.storage()
-        .instance()
-        .set(&DataKey::ShipmentLimit, &limit);
+/// Set the configurable limit on active shipments by updating config.
+/// Removes the legacy `ShipmentLimit` key so config remains the source of truth.
+pub fn set_shipment_limit(env: &Env, limit: u32) -> Result<(), NavinError> {
+    let mut cfg = crate::config::get_config(env);
+    cfg.default_shipment_limit = limit;
+    crate::config::validate_config(&cfg).map_err(|_| NavinError::InvalidConfig)?;
+    crate::config::set_config(env, &cfg)?;
+    env.storage().instance().remove(&DataKey::ShipmentLimit);
+    Ok(())
+}
+
+/// Remove legacy shipment-limit key so config.default_shipment_limit is authoritative.
+pub fn clear_legacy_shipment_limit(env: &Env) {
+    env.storage().instance().remove(&DataKey::ShipmentLimit);
 }
 
 /// Get the company-specific shipment limit override, if set.
@@ -2542,6 +2540,38 @@ pub fn set_shipment_dependency(
     Ok(())
 }
 
+/// Remove a single prerequisite from a dependent shipment's dependency list.
+/// Returns true if the prerequisite was present and removed.
+pub fn remove_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) -> bool {
+    let prereqs: Vec<u64> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::ShipmentDependents(dependent_id))
+        .unwrap_or(Vec::new(env));
+    let mut updated: Vec<u64> = Vec::new(env);
+    let mut removed = false;
+    for i in 0..prereqs.len() {
+        let id = prereqs.get(i).unwrap();
+        if !removed && id == prereq_id {
+            removed = true;
+            continue;
+        }
+        updated.push_back(id);
+    }
+    if removed {
+        if updated.is_empty() {
+            env.storage()
+                .persistent()
+                .remove(&DataKey::ShipmentDependents(dependent_id));
+        } else {
+            env.storage()
+                .persistent()
+                .set(&DataKey::ShipmentDependents(dependent_id), &updated);
+        }
+    }
+    removed
+}
+
 /// Remove the prerequisite list for a dependent shipment from persistent storage.
 ///
 /// Called by `archive_shipment`'s purge list to prevent unbounded growth of
@@ -2551,6 +2581,21 @@ pub fn remove_shipment_dependents(env: &Env, dependent_id: u64) {
     env.storage()
         .persistent()
         .remove(&DataKey::ShipmentDependents(dependent_id));
+}
+
+/// Mark a shipment as delivered in persistent storage so dependents can
+/// resolve it even after the archived temporary record expires.
+pub fn set_shipment_delivered_marker(env: &Env, shipment_id: u64) {
+    env.storage()
+        .persistent()
+        .set(&DependencyKey::DeliveredMarker(shipment_id), &true);
+}
+
+/// Check whether a delivered marker exists for a shipment.
+pub fn has_shipment_delivered_marker(env: &Env, shipment_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .has(&DependencyKey::DeliveredMarker(shipment_id))
 }
 /// Read a shipment's status-hash log, or an empty log if it has none.
 ///
