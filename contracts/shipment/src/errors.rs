@@ -195,4 +195,8 @@ pub enum NavinError {
     /// `ShipmentNotFound` so integrators can tell a bad settlement ID from a
     /// bad shipment ID.
     SettlementNotFound = 79,
+    /// The prerequisite shipment is already listed for this dependent.
+    DuplicateDependency = 80,
+    /// The dependent shipment already has the maximum number of prerequisites.
+    DependencyLimitExceeded = 81,
 }

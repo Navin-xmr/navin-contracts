@@ -183,6 +183,21 @@ registry.
 
 ---
 
+## ContractConfig Upgrade Rule
+
+`ContractConfig` is stored as a `#[contracttype]` struct in instance storage.
+Adding a new field changes the encoded map shape, so older stored configs may
+be missing that field. To avoid bricking upgrades:
+
+- Keep `get_config` tolerant of missing fields (decode the raw config map
+  field-by-field and fall back to `ContractConfig::default()` for absent
+  fields). Do not decode with a strict whole-struct `get` that traps on older
+  layouts.
+- When adding a config field, also add its default in `Default`, its
+  field-by-field read in `get_config`, validation in `validate_config`, and a
+  regression test that stores an old config map without the new field and
+  confirms `get_contract_config`, `update_config`, and `upgrade` still work.
+
 ## Implementation Notes
 
 When migrating `CarrierWhitelist`, `UserRole`, and `ActiveShipmentCount` from instance to persistent storage, ensure:

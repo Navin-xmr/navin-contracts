@@ -608,19 +608,23 @@ fn extend_company_suspended_ttl(env: &Env, company: &Address) {
     }
 }
 
-/// Canonical single source of truth helper to retrieve a shipment by ID.
-/// Checks persistent storage first, then falls back to temporary archived storage.
-/// When an archived shipment is read, its TTL is refreshed to prevent silent eviction.
+/// Canonical helper to retrieve a shipment from persistent storage only.
+///
+/// Writers must use this so archived shipments cannot be silently resurrected
+/// into persistent storage by a mutating entrypoint.
 pub fn get_shipment(env: &Env, shipment_id: u64) -> Option<Shipment> {
-    // First check persistent storage (active shipments)
-    if let Some(shipment) = env
-        .storage()
+    env.storage()
         .persistent()
         .get(&DataKey::Shipment(shipment_id))
-    {
+}
+
+/// Read a shipment from persistent storage, falling back to the archived
+/// temporary copy. Read-only paths use this so archived shipments keep the
+/// same query surface as live ones.
+pub fn get_shipment_including_archived(env: &Env, shipment_id: u64) -> Option<Shipment> {
+    if let Some(shipment) = get_shipment(env, shipment_id) {
         return Some(shipment);
     }
-    // Fallback to archived (temporary) storage; refresh TTL on read
     get_archived_shipment(env, shipment_id)
 }
 
@@ -1225,6 +1229,20 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
         }
     }
 
+    // Extend dispute evidence entries so they live at least as long as the
+    // shipment. Evidence is consulted during disputes and by admins/guardians.
+    let evidence_count_key = DisputeKey::EvidenceCount(shipment_id);
+    if persistent.has(&evidence_count_key) {
+        persistent.extend_ttl(&evidence_count_key, threshold, extend_to);
+    }
+    let evidence_count: u32 = persistent.get(&evidence_count_key).unwrap_or(0);
+    for i in 0..evidence_count {
+        let key = DisputeKey::Evidence(shipment_id, i);
+        if persistent.has(&key) {
+            persistent.extend_ttl(&key, threshold, extend_to);
+        }
+    }
+
     // Keep the per-visit status-hash log alive as long as the shipment is;
     // verified hashes must not expire under a live shipment.
     extend_status_hash_ttl(env, shipment_id, threshold, extend_to);
@@ -1238,6 +1256,13 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
     let partial_percent_key = DeliveryProofKey::PartialPercent(shipment_id);
     if persistent.has(&partial_percent_key) {
         persistent.extend_ttl(&partial_percent_key, threshold, extend_to);
+    }
+
+    // Keep the per-shipment geofence event counter alive while the shipment is
+    // active so the cap does not silently reset mid-lifecycle (#1354).
+    let geofence_count_key = GeofenceKey::GeofenceEventCount(shipment_id);
+    if persistent.has(&geofence_count_key) {
+        persistent.extend_ttl(&geofence_count_key, threshold, extend_to);
     }
 }
 
@@ -1497,6 +1522,39 @@ fn proposal_ttl_ledgers(env: &Env, expires_at: u64) -> u32 {
         .min(env.storage().max_ttl())
 }
 
+/// Get the bounded list of proposal IDs that may still be pending.
+pub fn get_open_proposal_ids(env: &Env) -> Option<Vec<u64>> {
+    env.storage().instance().get(&DataKey::OpenProposalIds)
+}
+
+/// Persist the bounded list of proposal IDs that may still be pending.
+pub fn set_open_proposal_ids(env: &Env, ids: &Vec<u64>) {
+    env.storage().instance().set(&DataKey::OpenProposalIds, ids);
+}
+
+/// Track a newly created proposal as potentially pending.
+pub fn add_open_proposal_id(env: &Env, proposal_id: u64) {
+    let mut ids = get_open_proposal_ids(env).unwrap_or_else(|| Vec::new(env));
+    if !ids.contains(proposal_id) {
+        ids.push_back(proposal_id);
+    }
+    set_open_proposal_ids(env, &ids);
+}
+
+/// Remove a proposal ID from the pending-tracking list.
+pub fn remove_open_proposal_id(env: &Env, proposal_id: u64) {
+    let Some(ids) = get_open_proposal_ids(env) else {
+        return;
+    };
+    let mut filtered = Vec::new(env);
+    for id in ids.iter() {
+        if id != proposal_id {
+            filtered.push_back(id);
+        }
+    }
+    set_open_proposal_ids(env, &filtered);
+}
+
 /// Extend the TTL of a proposal and its action digest so both outlive the
 /// proposal's own `expires_at`; otherwise the digest could be evicted while
 /// the proposal is still executable.
@@ -1530,6 +1588,66 @@ pub fn extend_proposal_ttl(env: &Env, proposal_id: u64, expires_at: u64) {
             .persistent()
             .extend_ttl(&digest_key, extend_to, extend_to);
     }
+
+    let cancelled_key = ProposalKey::ProposalCancelled(proposal_id);
+    if env.storage().persistent().has(&cancelled_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancelled_key, extend_to, extend_to);
+    }
+
+    let cancel_approvals_key = ProposalKey::CancelApprovals(proposal_id);
+    if env.storage().persistent().has(&cancel_approvals_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&cancel_approvals_key, extend_to, extend_to);
+    }
+}
+
+/// Check whether a proposal has been cancelled.
+///
+/// Stored separately from [`crate::types::Proposal`] so proposals persisted
+/// before an upgrade decode unchanged and default to `false`.
+pub fn is_proposal_cancelled(env: &Env, proposal_id: u64) -> bool {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::ProposalCancelled(proposal_id))
+        .unwrap_or(false)
+}
+
+/// Mark a proposal as cancelled and keep the flag alive at least as long as
+/// the proposal itself.
+pub fn set_proposal_cancelled(env: &Env, proposal_id: u64, expires_at: u64) {
+    let key = ProposalKey::ProposalCancelled(proposal_id);
+    env.storage().persistent().set(&key, &true);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
+}
+
+/// Retrieve the multi-sig signers who have voted to cancel a proposal.
+pub fn get_proposal_cancel_approvals(env: &Env, proposal_id: u64) -> Vec<Address> {
+    env.storage()
+        .persistent()
+        .get(&ProposalKey::CancelApprovals(proposal_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Persist the list of multi-sig signers who have voted to cancel a proposal
+/// and extend its TTL to outlive the proposal.
+pub fn set_proposal_cancel_approvals(
+    env: &Env,
+    proposal_id: u64,
+    approvals: &Vec<Address>,
+    expires_at: u64,
+) {
+    let key = ProposalKey::CancelApprovals(proposal_id);
+    env.storage().persistent().set(&key, approvals);
+    let extend_to = proposal_ttl_ledgers(env, expires_at);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, extend_to, extend_to);
 }
 
 /// Check if an address is in the admin list.
@@ -1920,6 +2038,43 @@ pub fn increment_breach_event_count(env: &Env, shipment_id: u64) {
     );
 }
 
+/// Get the geofence event count for a shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `u32` - The number of geofence events emitted for this shipment.
+pub fn get_geofence_event_count(env: &Env, shipment_id: u64) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&GeofenceKey::GeofenceEventCount(shipment_id))
+        .unwrap_or(0)
+}
+
+/// Increment the geofence event count for a shipment and extend its TTL.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+pub fn increment_geofence_event_count(env: &Env, shipment_id: u64) {
+    let key = GeofenceKey::GeofenceEventCount(shipment_id);
+    let current = get_geofence_event_count(env, shipment_id);
+    env.storage()
+        .persistent()
+        .set(&key, &current.saturating_add(1));
+    let config = crate::config::get_config(env);
+    let (threshold, extend_to) = clamp_ttl(
+        env,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, threshold, extend_to);
+}
+
 // ============= Event Counter Storage Functions =============
 
 /// Get the event count for a shipment.
@@ -1988,20 +2143,26 @@ pub fn try_increment_global_event_count(env: &Env) -> Result<u64, NavinError> {
 
 /// Returns true if the action hash is already within an active idempotency window.
 pub fn has_idempotency_window(env: &Env, action_hash: &BytesN<32>) -> bool {
-    env.storage()
-        .temporary()
-        .has(&DataKey::IdempotencyWindow(action_hash.clone()))
+    let key = DataKey::IdempotencyWindow(action_hash.clone());
+    let expires_at: Option<u64> = env.storage().temporary().try_get(&key).ok().flatten();
+    match expires_at {
+        Some(expires_at) => env.ledger().timestamp() <= expires_at,
+        // Missing entry, or legacy undecodable entry: not an active window.
+        None => false,
+    }
 }
 
 /// Record an action hash in temporary storage for `window_seconds`.
-/// The key expires naturally when the ledger TTL elapses - no cleanup needed.
+/// Stores the expiry timestamp so expiry follows configured time, not minimum TTL.
 pub fn set_idempotency_window(env: &Env, action_hash: &BytesN<32>, window_seconds: u64) {
     let key = DataKey::IdempotencyWindow(action_hash.clone());
     // Soroban temporary storage TTL is in ledgers. At ~5 s/ledger we convert
     // seconds to ledgers (rounding up, minimum 1).
     let ledgers = window_seconds.div_ceil(5).max(1) as u32;
-    env.storage().temporary().set(&key, &true);
-    env.storage().temporary().extend_ttl(&key, 0, ledgers);
+    let expires_at = env.ledger().timestamp().saturating_add(window_seconds);
+    env.storage().temporary().set(&key, &expires_at);
+    // Use target TTL as threshold so the entry is extended to at least the window.
+    env.storage().temporary().extend_ttl(&key, ledgers, ledgers);
 }
 
 // ============= Pause/Unpause Storage Functions =============
@@ -2162,6 +2323,24 @@ pub fn get_latest_settlement(env: &Env, shipment_id: u64) -> Option<u64> {
         .get(&SettlementKey::Latest(shipment_id))
 }
 
+/// Get all settlement IDs recorded for a shipment, oldest first.
+///
+/// Returns an empty `Vec` when no settlements have been recorded for the
+/// shipment.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+///
+/// # Returns
+/// * `Vec<u64>` - Ordered list of settlement IDs associated with the shipment.
+pub fn get_shipment_settlement_ids(env: &Env, shipment_id: u64) -> Vec<u64> {
+    env.storage()
+        .persistent()
+        .get(&SettlementKey::Ids(shipment_id))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
 /// Get the active settlement ID for a shipment.
 ///
 /// # Arguments
@@ -2315,25 +2494,50 @@ pub fn set_proposal_salt_used(env: &Env, salt: &BytesN<32>, proposal_id: u64, ex
 
 // ============= Shipment Dependency Storage Functions =============
 
+/// Maximum number of prerequisite shipments a single dependent may have.
+pub const MAX_SHIPMENT_DEPENDENCIES: u32 = 10;
+
 /// Get the prerequisite IDs for a dependent shipment.
-pub fn get_shipment_dependents(env: &Env, dependent_id: u64) -> Vec<u64> {
+pub fn get_shipment_prerequisites(env: &Env, dependent_id: u64) -> Vec<u64> {
     env.storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
         .unwrap_or(Vec::new(env))
 }
 
-/// Add a prerequisite for a dependent shipment and return the updated list.
-pub fn set_shipment_dependency(env: &Env, dependent_id: u64, prereq_id: u64) {
+/// Add a prerequisite for a dependent shipment, rejecting duplicates and cap overflow.
+pub fn set_shipment_dependency(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+) -> Result<(), crate::errors::NavinError> {
     let mut prereqs: Vec<u64> = env
         .storage()
         .persistent()
         .get(&DataKey::ShipmentDependents(dependent_id))
         .unwrap_or(Vec::new(env));
+
+    for i in 0..prereqs.len() {
+        if prereqs.get(i).unwrap() == prereq_id {
+            return Err(crate::errors::NavinError::DuplicateDependency);
+        }
+    }
+
+    if prereqs.len() >= MAX_SHIPMENT_DEPENDENCIES {
+        return Err(crate::errors::NavinError::DependencyLimitExceeded);
+    }
+
     prereqs.push_back(prereq_id);
-    env.storage()
-        .persistent()
-        .set(&DataKey::ShipmentDependents(dependent_id), &prereqs);
+    let key = DataKey::ShipmentDependents(dependent_id);
+    env.storage().persistent().set(&key, &prereqs);
+
+    let config = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        &key,
+        config.shipment_ttl_threshold,
+        config.shipment_ttl_extension,
+    );
+    Ok(())
 }
 
 /// Remove a single prerequisite from a dependent shipment's dependency list.
@@ -2566,7 +2770,7 @@ pub fn extend_status_hash_ttl(env: &Env, shipment_id: u64, threshold: u32, exten
 
 /// Remove a shipment's entire status-hash log.
 ///
-/// Called from [`purge_status_hashes`] on terminal shipments so archived
+/// Called from [`purge_archived_shipment_state`] on terminal shipments so archived
 /// shipments do not keep paying rent for IoT verification hashes.
 pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
     let key = StatusHashKey::Log(shipment_id);
@@ -2574,23 +2778,20 @@ pub fn purge_status_hash_log(env: &Env, shipment_id: u64) {
     env.storage().temporary().remove(&key);
 }
 
-/// Purge per-shipment hash/state entries when a shipment reaches a terminal state.
+/// Purge per-shipment persistent state when a shipment is archived in a terminal state.
 ///
-/// Cleanup list includes Delivered, Cancelled, and PartiallyRefunded.
-/// Called by `archive_shipment` in `lib.rs` after moving the shipment to temporary storage;
-/// also exposed for direct invocation in tests. Each key is removed from persistent storage
-/// if present, preventing unbounded growth of `ConfirmationHash`, `LastStatusUpdate`,
-/// `DeadlineWarningEmitted`, `BreachEventCount`, `MilestoneEventCount`, `EventCount`,
-/// `ShipmentDependents`, `EscrowFreezeReasonByShipment`, and `ActiveSettlement` entries.
-/// The per-visit status-hash log and the partial-delivery proof log are purged
-/// alongside them.
-pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
+/// Called after the shipment record has been moved to temporary storage. Removes
+/// per-shipment keys that would otherwise be reported as orphaned or leak rent:
+/// confirmation/status hashes, warning/active-settlement markers, counters,
+/// dependents, escrow balance, and dispute evidence entries.
+///
+/// Settlement records (`SettlementKey::Latest` / `SettlementKey::Ids` and the
+/// settlement records themselves) are intentionally kept as immutable audit
+/// history and remain readable after archival.
+pub fn purge_archived_shipment_state(env: &Env, shipment_id: u64) {
     // Resolve status from persistent or archived storage. `archive_shipment`
     // moves the shipment to temporary storage *before* calling this, so the
-    // archived read is the one that actually matches on the archive path —
-    // checking only persistent storage made this function return early
-    // without removing anything, and no caller noticed because the purge
-    // targets are all optional keys.
+    // archived read is the one that actually matches on the archive path.
     let status_opt: Option<ShipmentStatus> = match get_shipment(env, shipment_id) {
         Some(shipment) => Some(shipment.status),
         None => get_archived_shipment(env, shipment_id).map(|shipment| shipment.status),
@@ -2607,9 +2808,14 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
         return;
     }
 
-    env.storage()
-        .persistent()
-        .remove(&DataKey::ConfirmationHash(shipment_id));
+    // #1377 — ConfirmationHash and the partial-delivery proof log are the
+    // delivery proof itself, not throwaway working state. Dropping them
+    // here used to make `verify_delivery_proof`/`verify_partial_delivery_proof`
+    // report an archived, correctly-delivered shipment as unverifiable
+    // (StatusHashNotFound), which is the one record an insurer or auditor
+    // is most likely to ask for after a shipment is closed. Both are left
+    // in place; only the IoT status-hash log (an unbounded per-visit log,
+    // not a proof) and the other working-state keys below are purged.
     env.storage()
         .persistent()
         .remove(&DataKey::LastStatusUpdate(shipment_id));
@@ -2637,18 +2843,35 @@ pub fn purge_status_hashes(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&DataKey::ShipmentMetadata(shipment_id));
-    // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
+    // Escrow balance is tracked separately; completed deliveries can leave a
+    // zero-balance entry behind, which diagnostics flags as orphaned.
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Escrow(shipment_id));
+
+    // Remove dispute evidence entries and their count.
+    let evidence_count = get_evidence_count(env, shipment_id);
+    for i in 0..evidence_count {
+        env.storage()
+            .persistent()
+            .remove(&DisputeKey::Evidence(shipment_id, i));
+        env.storage()
+            .persistent()
+            .remove(&DisputeKey::EvidenceRecord(shipment_id, i));
+    }
+    env.storage()
+        .persistent()
+        .remove(&DisputeKey::EvidenceCount(shipment_id));
+
+    // Also ensure dependents helper is cleared (covers instance->persistent migration).
     remove_shipment_dependents(env, shipment_id);
     // Drop the per-visit IoT status-hash log so archived shipments stop paying
-    // rent for verification hashes they can no longer transition.
+    // rent for verification hashes they can no longer transition. This log is
+    // not a delivery proof (see the comment above `ConfirmationHash`'s removal,
+    // which no longer happens here) — it's the full history of status-hash
+    // submissions, kept only to detect replay/tampering while the shipment
+    // was still live.
     purge_status_hash_log(env, shipment_id);
-    // The partial-delivery proof log and cumulative percent are purged with `ConfirmationHash`.
-    env.storage()
-        .persistent()
-        .remove(&DeliveryProofKey::PartialLog(shipment_id));
-    env.storage()
-        .persistent()
-        .remove(&DeliveryProofKey::PartialPercent(shipment_id));
 }
 
 #[cfg(test)]
@@ -3000,13 +3223,62 @@ pub fn append_evidence(
             .extend_ttl(&seen_key, threshold, extend_to);
     }
 
-    // Store the evidence hash at the next index.
+    // Store the evidence record (hash, submitter, timestamp) at the next index.
     let index = total_count;
+    let evidence_key = DisputeKey::Evidence(shipment_id, index);
     env.storage()
         .persistent()
-        .set(&DisputeKey::Evidence(shipment_id, index), evidence_hash);
+        .set(&evidence_key, evidence_hash);
+    if env.storage().persistent().has(&evidence_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&evidence_key, threshold, extend_to);
+    }
+
+    // Refresh earlier evidence entries so appending new evidence keeps the
+    // full dispute record alive (regression of #1207).
+    for i in 0..index {
+        let key = DisputeKey::Evidence(shipment_id, i);
+        if env.storage().persistent().has(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, threshold, extend_to);
+        }
+    }
 
     index
+}
+
+/// Read a single evidence record by index.
+///
+/// Records written by [`append_evidence`] carry the submitter and ledger
+/// timestamp. Entries written before records were introduced are stored as a
+/// bare hash under `DisputeKey::Evidence`; they are returned with
+/// `submitter: None` and `timestamp: 0`.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `index` - Zero-based index of the evidence entry.
+///
+/// # Returns
+/// * `Option<EvidenceRecord>` - The record, or `None` if the index was never written.
+pub fn get_evidence_record(env: &Env, shipment_id: u64, index: u32) -> Option<EvidenceRecord> {
+    if let Some(record) = env
+        .storage()
+        .persistent()
+        .get(&DisputeKey::EvidenceRecord(shipment_id, index))
+    {
+        return Some(record);
+    }
+    env.storage()
+        .persistent()
+        .get::<_, BytesN<32>>(&DisputeKey::Evidence(shipment_id, index))
+        .map(|hash| EvidenceRecord {
+            hash,
+            submitter: None,
+            timestamp: 0,
+        })
 }
 
 /// Read a single evidence hash by index.
@@ -3019,7 +3291,5 @@ pub fn append_evidence(
 /// # Returns
 /// * `Option<BytesN<32>>` - The hash, or `None` if the index was never written.
 pub fn get_evidence(env: &Env, shipment_id: u64, index: u32) -> Option<BytesN<32>> {
-    env.storage()
-        .persistent()
-        .get(&DisputeKey::Evidence(shipment_id, index))
+    get_evidence_record(env, shipment_id, index).map(|record| record.hash)
 }

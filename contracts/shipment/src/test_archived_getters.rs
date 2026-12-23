@@ -76,3 +76,42 @@ fn test_all_getters_read_archived_shipment() {
     assert_eq!(batch.len(), 1);
     assert_eq!(batch.get(0), Some(Some(before)));
 }
+
+#[test]
+fn test_check_deadline_fails_for_archived_shipment_without_resurrection() {
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let reason_hash = BytesN::from_array(&env, &[9u8; 32]);
+    let deadline = env.ledger().timestamp() + 100;
+
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    client.cancel_shipment(&company, &shipment_id, &reason_hash);
+    client.archive_shipment(&admin, &shipment_id);
+
+    env.ledger().with_mut(|l| {
+        l.timestamp = deadline + 10;
+    });
+
+    let res = client.try_check_deadline(&shipment_id);
+    assert_eq!(res, Err(Ok(crate::errors::NavinError::ShipmentNotFound)));
+
+    let archived = client.get_archived_shipment(&shipment_id);
+    assert_eq!(archived.status, ShipmentStatus::Cancelled);
+    env.as_contract(&client.address, || {
+        assert!(!crate::storage::has_persistent_shipment(&env, shipment_id));
+    });
+}

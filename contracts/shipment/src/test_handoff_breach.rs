@@ -213,6 +213,112 @@ fn test_disputed_shipment_cannot_be_handed_off() {
     assert_eq!(client.get_shipment(&shipment_id).carrier, current_carrier);
 }
 
+// Issue #1367: handoff_shipment must keep the sender/receiver/carrier
+// distinctness invariant create_shipment enforces.
+
+fn setup_for_handoff() -> (
+    Env,
+    NavinShipmentClient<'static>,
+    Address,
+    Address,
+    Address,
+    Address,
+    BytesN<32>,
+    u64,
+) {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    let company = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let current_carrier = Address::generate(&env);
+    let data_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    client.initialize(&admin, &token_contract);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &current_carrier);
+    client.add_carrier_to_whitelist(&company, &current_carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &current_carrier,
+        &data_hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+
+    (
+        env,
+        client,
+        admin,
+        company,
+        receiver,
+        current_carrier,
+        data_hash,
+        shipment_id,
+    )
+}
+
+#[test]
+fn test_handoff_to_receiver_rejected() {
+    let (env, client, admin, company, receiver, current_carrier, _data_hash, shipment_id) =
+        setup_for_handoff();
+    client.add_carrier(&admin, &receiver);
+    client.add_carrier_to_whitelist(&company, &receiver);
+
+    let handoff_hash = BytesN::from_array(&env, &[2u8; 32]);
+    assert_eq!(
+        client.try_handoff_shipment(&current_carrier, &receiver, &shipment_id, &handoff_hash),
+        Err(Ok(NavinError::InvalidShipmentParticipants))
+    );
+    assert_eq!(client.get_shipment(&shipment_id).carrier, current_carrier);
+}
+
+#[test]
+fn test_handoff_to_sender_rejected() {
+    let (env, client, admin, company, _receiver, current_carrier, _data_hash, shipment_id) =
+        setup_for_handoff();
+    client.add_carrier(&admin, &company);
+    client.add_carrier_to_whitelist(&company, &company);
+
+    let handoff_hash = BytesN::from_array(&env, &[2u8; 32]);
+    assert_eq!(
+        client.try_handoff_shipment(&current_carrier, &company, &shipment_id, &handoff_hash),
+        Err(Ok(NavinError::InvalidShipmentParticipants))
+    );
+    assert_eq!(client.get_shipment(&shipment_id).carrier, current_carrier);
+}
+
+#[test]
+fn test_handoff_to_current_carrier_rejected() {
+    let (env, client, _admin, _company, _receiver, current_carrier, _data_hash, shipment_id) =
+        setup_for_handoff();
+
+    let handoff_hash = BytesN::from_array(&env, &[2u8; 32]);
+    assert_eq!(
+        client.try_handoff_shipment(
+            &current_carrier,
+            &current_carrier,
+            &shipment_id,
+            &handoff_hash
+        ),
+        Err(Ok(NavinError::InvalidShipmentParticipants))
+    );
+    assert_eq!(client.get_shipment(&shipment_id).carrier, current_carrier);
+}
+
+#[test]
+fn test_handoff_between_distinct_whitelisted_carriers_still_works() {
+    let (env, client, admin, company, _receiver, current_carrier, handoff_hash, shipment_id) =
+        setup_for_handoff();
+    let new_carrier = Address::generate(&env);
+    client.add_carrier(&admin, &new_carrier);
+    client.add_carrier_to_whitelist(&company, &new_carrier);
+
+    client.handoff_shipment(&current_carrier, &new_carrier, &shipment_id, &handoff_hash);
+    assert_eq!(client.get_shipment(&shipment_id).carrier, new_carrier);
+}
+
 // Issue #1: report_condition_breach
 
 #[test]

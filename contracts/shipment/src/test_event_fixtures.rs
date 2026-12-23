@@ -111,6 +111,20 @@ fn find_event_data(env: &Env, topic: &str) -> Option<soroban_sdk::Vec<soroban_sd
     None
 }
 
+/// Count how many events match `topic`.
+fn count_events(env: &Env, topic: &str) -> usize {
+    env.events()
+        .all()
+        .into_iter()
+        .filter(|(_contract, t, _data)| {
+            t.get(0)
+                .and_then(|v| Symbol::try_from_val(env, &v).ok())
+                .map(|sym| sym == Symbol::new(env, topic))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
 // ── #299-1: shipment_created payload shape ────────────────────────────────────
 //
 // Expected tuple: (shipment_id, status, data_hash, timestamp, actor)
@@ -897,6 +911,67 @@ fn test_refund_escrow_emits_both_escrow_refunded_and_shipment_cancelled() {
     );
     let event_shipment_id: u64 = refunded_payload.get(0).unwrap().try_into_val(&env).unwrap();
     assert_eq!(event_shipment_id, id);
+
+    let cancelled = find_event_data(&env, crate::event_topics::SHIPMENT_CANCELLED);
+    assert!(
+        cancelled.is_some(),
+        "shipment_cancelled must be emitted when refund_escrow moves a Created shipment to Cancelled"
+    );
+    let cancelled_shipment_id: u64 = cancelled
+        .unwrap()
+        .get(0)
+        .unwrap()
+        .try_into_val(&env)
+        .unwrap();
+    assert_eq!(cancelled_shipment_id, id);
+}
+
+/// Regression test for #1373: refunding an already-cancelled shipment must
+/// emit escrow_refunded only, not a second shipment_cancelled.
+#[test]
+fn test_refund_escrow_on_already_cancelled_shipment_emits_only_escrow_refunded() {
+    let (env, client, company_admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[22u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &id, &1_000i128);
+
+    // Force the shipment directly into Cancelled-with-escrow-still-held,
+    // bypassing the normal cancel_shipment/settle_escrow path (which always
+    // zeroes the escrow and finalizes in the same call, making this state
+    // unreachable through the public API). This mirrors how an admin-side
+    // bug or a future code path could leave a shipment in this state, which
+    // is exactly the edge case the "already Cancelled" branch guards.
+    env.as_contract(&client.address, || {
+        let mut shipment = crate::storage::get_shipment(&env, id).unwrap();
+        shipment.status = crate::types::ShipmentStatus::Cancelled;
+        crate::storage::set_shipment(&env, &shipment);
+    });
+    assert_eq!(
+        client.get_shipment(&id).status,
+        crate::types::ShipmentStatus::Cancelled
+    );
+    assert_eq!(client.get_shipment(&id).escrow_amount, 1_000i128);
+
+    client.refund_escrow(&company, &id);
+
+    let refunded = find_event_data(&env, crate::event_topics::ESCROW_REFUNDED);
+    assert!(refunded.is_some(), "escrow_refunded event must be emitted");
+
+    let cancelled_events = count_events(&env, crate::event_topics::SHIPMENT_CANCELLED);
+    assert_eq!(
+        cancelled_events, 0,
+        "refunding an already-cancelled shipment must not emit shipment_cancelled"
+    );
+    let _ = company_admin;
 }
 
 // ── #687: shipment_cancelled emitted from resolve_dispute's RefundToCompany ───
@@ -1206,5 +1281,106 @@ fn test_escrow_event_statuses_unchanged_for_created_and_cancelled_paths() {
         event_status(&env, crate::event_topics::ESCROW_REFUNDED),
         crate::types::ShipmentStatus::Cancelled,
         "escrow_refunded must report Cancelled after refund_escrow"
+    );
+}
+
+// ── #1466: cancellation notifications ────────────────────────────────────────
+//
+// `cancel_shipment` notifies the receiver and carrier; `force_cancel_shipment`
+// also notifies the sender. Each notification is `StatusChanged` and carries
+// the cancellation `reason_hash`.
+
+/// Recipients of every `StatusChanged` notification for `shipment_id` that
+/// carries `reason_hash`, in emission order.
+fn status_changed_recipients(
+    env: &Env,
+    shipment_id: u64,
+    reason_hash: &BytesN<32>,
+) -> std::vec::Vec<Address> {
+    let mut recipients = std::vec::Vec::new();
+    for (_contract, t, data) in env.events().all().into_iter() {
+        let Some(sym) = t.get(0).and_then(|v| Symbol::try_from_val(env, &v).ok()) else {
+            continue;
+        };
+        if sym != Symbol::new(env, crate::event_topics::NOTIFICATION) {
+            continue;
+        }
+        let payload = soroban_sdk::Vec::<soroban_sdk::Val>::try_from_val(env, &data)
+            .expect("notification payload must be a tuple");
+        let recipient: Address = payload.get(0).unwrap().try_into_val(env).unwrap();
+        let kind: crate::types::NotificationType =
+            payload.get(1).unwrap().try_into_val(env).unwrap();
+        let id: u64 = payload.get(2).unwrap().try_into_val(env).unwrap();
+        let hash: BytesN<32> = payload.get(3).unwrap().try_into_val(env).unwrap();
+        if kind == crate::types::NotificationType::StatusChanged
+            && id == shipment_id
+            && hash == *reason_hash
+        {
+            recipients.push(recipient);
+        }
+    }
+    recipients
+}
+
+fn assert_cancel_notifies_receiver_and_carrier(with_escrow: bool) {
+    let (env, client, _admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[70u8; 32]);
+    let reason_hash = BytesN::from_array(&env, &[71u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    if with_escrow {
+        client.deposit_escrow(&company, &id, &1_000i128);
+    }
+    client.cancel_shipment(&company, &id, &reason_hash);
+
+    let recipients = status_changed_recipients(&env, id, &reason_hash);
+    assert_eq!(
+        recipients,
+        std::vec![receiver, carrier],
+        "cancel_shipment (escrow: {with_escrow}) must notify exactly the receiver and the carrier"
+    );
+}
+
+#[test]
+fn test_cancel_shipment_without_escrow_notifies_receiver_and_carrier() {
+    assert_cancel_notifies_receiver_and_carrier(false);
+}
+
+#[test]
+fn test_cancel_shipment_with_escrow_notifies_receiver_and_carrier() {
+    assert_cancel_notifies_receiver_and_carrier(true);
+}
+
+#[test]
+fn test_force_cancel_shipment_notifies_sender_receiver_and_carrier() {
+    let (env, client, admin, company, carrier, receiver) = fixture_env();
+    let data_hash = BytesN::from_array(&env, &[72u8; 32]);
+    let reason_hash = BytesN::from_array(&env, &[73u8; 32]);
+    let deadline = env.ledger().timestamp() + 3600;
+
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &data_hash,
+        &Vec::new(&env),
+        &deadline,
+    );
+    client.deposit_escrow(&company, &id, &1_000i128);
+    client.force_cancel_shipment(&admin, &id, &reason_hash);
+
+    let recipients = status_changed_recipients(&env, id, &reason_hash);
+    assert_eq!(
+        recipients,
+        std::vec![company, receiver, carrier],
+        "force_cancel_shipment must notify the sender, receiver and carrier"
     );
 }

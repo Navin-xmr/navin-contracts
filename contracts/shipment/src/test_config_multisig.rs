@@ -134,6 +134,44 @@ fn test_get_platform_fee_config_reflects_set_platform_fee() {
 }
 
 #[test]
+fn test_set_platform_fee_rejects_own_contract_address_as_treasury() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let own_address = client.address.clone();
+    let result = client.try_set_platform_fee(&admin, &50_u32, &own_address);
+    assert_eq!(result, Err(Ok(NavinError::InvalidAddress)));
+    assert!(client.get_platform_fee_config().is_none());
+}
+
+#[test]
+fn test_set_platform_fee_rejects_token_contract_as_treasury() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_set_platform_fee(&admin, &50_u32, &token_contract);
+    assert_eq!(result, Err(Ok(NavinError::InvalidAddress)));
+    assert!(client.get_platform_fee_config().is_none());
+}
+
+#[test]
+fn test_set_platform_fee_accepts_normal_treasury_after_rejections() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let own_address = client.address.clone();
+    let _ = client.try_set_platform_fee(&admin, &50_u32, &own_address);
+    let _ = client.try_set_platform_fee(&admin, &50_u32, &token_contract);
+
+    let treasury = Address::generate(&env);
+    client.set_platform_fee(&admin, &50_u32, &treasury);
+    let config = client
+        .get_platform_fee_config()
+        .expect("fee config should be set");
+    assert_eq!(config.treasury, treasury);
+}
+
+#[test]
 fn test_get_platform_fee_config_reflects_updated_value() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     let treasury1 = Address::generate(&env);
