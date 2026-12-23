@@ -77,15 +77,17 @@ NFT_CONTRACT_ID=$(stellar contract deploy \
 echo "NFT contract deployed: $NFT_CONTRACT_ID"
 
 # Write addresses to .env.testnet
+# Each value is shell-quoted (%q) so the file can be sourced by bash even when a
+# value contains spaces or shell metacharacters, such as the default passphrase.
 ENV_FILE=".env.testnet"
-cat > "$ENV_FILE" << EOF
-TOKEN_CONTRACT_ID=$TOKEN_CONTRACT_ID
-SHIPMENT_CONTRACT_ID=$SHIPMENT_CONTRACT_ID
-NFT_CONTRACT_ID=$NFT_CONTRACT_ID
-STELLAR_IDENTITY=$STELLAR_IDENTITY
-STELLAR_RPC_URL=$STELLAR_RPC_URL
-STELLAR_NETWORK_PASSPHRASE=$STELLAR_NETWORK_PASSPHRASE
-EOF
+{
+  printf 'TOKEN_CONTRACT_ID=%q\n' "$TOKEN_CONTRACT_ID"
+  printf 'SHIPMENT_CONTRACT_ID=%q\n' "$SHIPMENT_CONTRACT_ID"
+  printf 'NFT_CONTRACT_ID=%q\n' "$NFT_CONTRACT_ID"
+  printf 'STELLAR_IDENTITY=%q\n' "$STELLAR_IDENTITY"
+  printf 'STELLAR_RPC_URL=%q\n' "$STELLAR_RPC_URL"
+  printf 'STELLAR_NETWORK_PASSPHRASE=%q\n' "$STELLAR_NETWORK_PASSPHRASE"
+} > "$ENV_FILE"
 
 echo ""
 echo "Deployment complete!"
