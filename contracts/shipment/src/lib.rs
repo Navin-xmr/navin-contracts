@@ -1411,6 +1411,32 @@ impl NavinShipment {
         Ok(())
     }
 
+    /// Remove a company-specific shipment limit override.
+    pub fn remove_company_shipment_limit(
+        env: Env,
+        admin: Address,
+        company: Address,
+    ) -> Result<(), NavinError> {
+        require_initialized(&env)?;
+        require_not_paused(&env)?;
+        admin.require_auth();
+        if storage::get_admin(&env) != admin {
+            return Err(NavinError::Unauthorized);
+        }
+        storage::remove_company_shipment_limit(&env, &company);
+        events::emit_company_limit_removed(&env, &admin, &company);
+        Ok(())
+    }
+
+    /// Get the explicit override, or `None` when the global limit applies.
+    pub fn get_company_limit_override(
+        env: Env,
+        company: Address,
+    ) -> Result<Option<u32>, NavinError> {
+        require_initialized(&env)?;
+        Ok(storage::get_company_shipment_limit(&env, &company))
+    }
+
     /// Get effective shipment limit for a company (override or global fallback).
     pub fn get_effective_shipment_limit(env: Env, company: Address) -> Result<u32, NavinError> {
         require_initialized(&env)?;

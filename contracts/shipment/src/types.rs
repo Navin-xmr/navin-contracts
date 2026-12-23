@@ -99,6 +99,9 @@ pub enum DataKey {
     ActorQuota(Address),
     /// Circuit breaker state for token transfers.
     CircuitBreakerState,
+    ManualCircuitBreakerTrip,
+    CompanyAuditEntryCount(Address),
+    CompanyAuditEntryTotal,
     /// Admin-configured circuit breaker thresholds. Absent means the built-in
     /// default is in effect.
     CircuitBreakerConfig,

@@ -285,10 +285,10 @@ pub fn complete_admin_transfer(env: &Env, new_admin: &Address) -> Result<(), Nav
 pub fn log_carrier_whitelisted(
     env: &Env,
     admin: &Address,
-    _company: &Address,
+    company: &Address,
     carrier: &Address,
 ) -> Result<u64, NavinError> {
-    let entry_id = get_next_audit_entry_id(env)?;
+    let entry_id = get_next_company_audit_entry_id(env, company)?;
     let timestamp = env.ledger().timestamp();
 
     let entry = AuditLogEntry {
@@ -301,6 +301,7 @@ pub fn log_carrier_whitelisted(
     };
 
     store_audit_entry(env, &entry);
+    increment_company_audit_count(env, company);
     emit_audit_event(env, &entry);
 
     Ok(entry_id)
@@ -320,10 +321,10 @@ pub fn log_carrier_whitelisted(
 pub fn log_carrier_unwhitelisted(
     env: &Env,
     actor: &Address,
-    _company: &Address,
+    company: &Address,
     carrier: &Address,
 ) -> Result<u64, NavinError> {
-    let entry_id = get_next_audit_entry_id(env)?;
+    let entry_id = get_next_company_audit_entry_id(env, company)?;
     let timestamp = env.ledger().timestamp();
 
     let entry = AuditLogEntry {
@@ -336,6 +337,7 @@ pub fn log_carrier_unwhitelisted(
     };
 
     store_audit_entry(env, &entry);
+    increment_company_audit_count(env, company);
     emit_audit_event(env, &entry);
 
     Ok(entry_id)
@@ -678,19 +680,11 @@ pub fn cleanup_audit_logs(
 // Internal helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Extend the TTL of an audit persistent key using the configured shipment
-/// TTL threshold/extension. Shared with the circuit breaker so both modules
-/// use the same TTL policy for their persistent keys.
-pub(crate) fn extend_audit_key_ttl<T: Into<soroban_sdk::BytesN<32>>>(env: &Env, key: &T) {
-    let cfg = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        key,
-        cfg.shipment_ttl_threshold,
-        cfg.shipment_ttl_extension,
-    );
-}
-
+/// Maximum allowed audit log entries in persistent storage before rejection.
+/// Global cap with per-company whitelist caps reserving room for admin actions.
 pub const MAX_AUDIT_LOG_ENTRIES: u32 = 1000;
+const MAX_COMPANY_AUDIT_ENTRIES: u32 = 100;
+const MAX_TOTAL_COMPANY_AUDIT_ENTRIES: u32 = 500;
 
 pub(crate) fn get_next_audit_entry_id(env: &Env) -> Result<u64, NavinError> {
     ensure_audit_index(env);
@@ -701,6 +695,36 @@ pub(crate) fn get_next_audit_entry_id(env: &Env) -> Result<u64, NavinError> {
     let next_id = get_audit_entry_id_limit(env);
     next_id.checked_add(1).ok_or(NavinError::CounterOverflow)?;
     Ok(next_id)
+}
+
+fn get_next_company_audit_entry_id(env: &Env, company: &Address) -> Result<u64, NavinError> {
+    let key = DataKey::CompanyAuditEntryCount(company.clone());
+    let count: u32 = env.storage().persistent().get(&key).unwrap_or(0);
+    let total: u32 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::CompanyAuditEntryTotal)
+        .unwrap_or(0);
+    if count >= MAX_COMPANY_AUDIT_ENTRIES || total >= MAX_TOTAL_COMPANY_AUDIT_ENTRIES {
+        return Err(NavinError::AuditLogLimitExceeded);
+    }
+    get_next_audit_entry_id(env)
+}
+
+fn increment_company_audit_count(env: &Env, company: &Address) {
+    let key = DataKey::CompanyAuditEntryCount(company.clone());
+    let count: u32 = env.storage().persistent().get(&key).unwrap_or(0);
+    env.storage()
+        .persistent()
+        .set(&key, &count.saturating_add(1));
+    let total: u32 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::CompanyAuditEntryTotal)
+        .unwrap_or(0);
+    env.storage()
+        .persistent()
+        .set(&DataKey::CompanyAuditEntryTotal, &total.saturating_add(1));
 }
 
 pub(crate) fn get_audit_entry_count(env: &Env) -> u32 {

@@ -313,6 +313,14 @@ pub fn check_transfer_allowed(env: &Env, config: &CircuitBreakerConfig) -> Resul
         .get(&breaker_key)
         .unwrap_or_default();
 
+    if env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::ManualCircuitBreakerTrip)
+        .unwrap_or(false)
+    {
+        return Err(NavinError::CircuitBreakerOpen);
+    }
     breaker.should_allow_request(config, current_time)?;
 
     // Persist updated breaker state
@@ -406,7 +414,9 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
-    breaker.opened_by = Some(admin.clone());
+    env.storage()
+        .persistent()
+        .set(&DataKey::ManualCircuitBreakerTrip, &true);
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
@@ -439,6 +449,9 @@ pub fn manual_reset(env: &Env, admin: &Address) -> Result<(), NavinError> {
     let new_breaker = CircuitBreakerTracker::new();
 
     env.storage().persistent().set(&breaker_key, &new_breaker);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ManualCircuitBreakerTrip);
     extend_breaker_key_ttl(env, &breaker_key);
 
     // Emit reset event
@@ -468,7 +481,16 @@ pub fn get_breaker_status(
         .get(&breaker_key)
         .unwrap_or_default();
 
-    let recovery_time = breaker.get_recovery_time_remaining(config, current_time);
+    let manually_tripped = env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::ManualCircuitBreakerTrip)
+        .unwrap_or(false);
+    let recovery_time = if manually_tripped {
+        0
+    } else {
+        breaker.get_recovery_time_remaining(config, current_time)
+    };
 
     (breaker.state, breaker.failure_count, recovery_time)
 }
