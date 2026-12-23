@@ -275,8 +275,7 @@ fn extend_shipment_ttl_cached(env: &Env, shipment_id: u64, threshold: u32, exten
 /// live one; mutating entry points deliberately keep reading persistent
 /// storage only and still reject archived shipments.
 fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinError> {
-    storage::get_shipment(env, shipment_id)
-        .or_else(|| storage::get_archived_shipment(env, shipment_id))
+    storage::get_shipment_including_archived(env, shipment_id)
         .ok_or(NavinError::ShipmentNotFound)
 }
 
@@ -290,9 +289,7 @@ fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinE
 /// archival (#1377) and stays verifiable through `verify_delivery_proof`
 /// for as long as the archived shipment record survives.
 fn require_shipment_exists(env: &Env, shipment_id: u64) -> Result<(), NavinError> {
-    if storage::get_shipment(env, shipment_id).is_none()
-        && storage::get_archived_shipment(env, shipment_id).is_none()
-    {
+    if storage::get_shipment_including_archived(env, shipment_id).is_none() {
         return Err(NavinError::ShipmentNotFound);
     }
     Ok(())
@@ -1258,7 +1255,7 @@ impl NavinShipment {
         shipment_id: u64,
     ) -> Result<Map<Symbol, Symbol>, NavinError> {
         require_initialized(&env)?;
-        if storage::get_shipment(&env, shipment_id).is_none() {
+        if storage::get_shipment_including_archived(&env, shipment_id).is_none() {
             return Err(NavinError::ShipmentNotFound);
         }
         Ok(storage::get_shipment_metadata(&env, shipment_id))
@@ -3340,8 +3337,7 @@ impl NavinShipment {
     /// * `NavinError::ShipmentNotFound` - If shipment does not exist.
     pub fn get_shipment_status(env: Env, shipment_id: u64) -> Result<ShipmentStatus, NavinError> {
         require_initialized(&env)?;
-        let shipment =
-            storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
+        let shipment = get_shipment_for_read(&env, shipment_id)?;
         Ok(shipment.status)
     }
 
@@ -3637,7 +3633,8 @@ impl NavinShipment {
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
                 let prereq_shipment =
-                    storage::get_shipment(&env, prereq_id).ok_or(NavinError::ShipmentNotFound)?;
+                    storage::get_shipment_including_archived(&env, prereq_id)
+                        .ok_or(NavinError::ShipmentNotFound)?;
                 if prereq_shipment.status != ShipmentStatus::Delivered {
                     return Err(NavinError::DependenciesNotMet);
                 }
@@ -7819,16 +7816,18 @@ impl NavinShipment {
         admin.require_auth();
         require_admin(&env, &admin)?;
 
-        if max_per_window > 0 && window_seconds == 0 {
-            return Err(NavinError::InvalidConfig);
-        }
-
         let mut cfg = config::get_config(&env);
         cfg.creation_quota_max = max_per_window;
-        cfg.creation_quota_window_seconds = window_seconds;
+        if max_per_window == 0 {
+            // Keep the previous valid window when disabling the quota so we do
+            // not persist a config that validate_config would reject.
+        } else {
+            cfg.creation_quota_window_seconds = window_seconds;
+        }
+        config::validate_config(&cfg).map_err(|_| NavinError::InvalidConfig)?;
         config::set_config(&env, &cfg).map_err(|_| NavinError::InvalidConfig)?;
 
-        events::emit_quota_set(&env, &admin, max_per_window, window_seconds);
+        events::emit_quota_set(&env, &admin, max_per_window, cfg.creation_quota_window_seconds);
 
         Ok(())
     }
@@ -7859,7 +7858,7 @@ impl NavinShipment {
         match storage::get_creation_quota(&env, &company) {
             None => Ok((0, cfg.creation_quota_max)),
             Some(t) => {
-                if now >= t.window_start + cfg.creation_quota_window_seconds {
+                if now >= t.window_start.saturating_add(cfg.creation_quota_window_seconds) {
                     Ok((0, cfg.creation_quota_max))
                 } else {
                     let used = t.count;
@@ -8014,7 +8013,7 @@ fn check_and_update_creation_quota_by(
         });
 
     // Roll window if expired.
-    if now >= tracker.window_start + cfg.creation_quota_window_seconds {
+    if now >= tracker.window_start.saturating_add(cfg.creation_quota_window_seconds) {
         tracker.window_start = now;
         tracker.count = 0;
     }
