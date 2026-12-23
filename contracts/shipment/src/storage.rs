@@ -1497,6 +1497,39 @@ fn proposal_ttl_ledgers(env: &Env, expires_at: u64) -> u32 {
         .min(env.storage().max_ttl())
 }
 
+/// Get the bounded list of proposal IDs that may still be pending.
+pub fn get_open_proposal_ids(env: &Env) -> Option<Vec<u64>> {
+    env.storage().instance().get(&DataKey::OpenProposalIds)
+}
+
+/// Persist the bounded list of proposal IDs that may still be pending.
+pub fn set_open_proposal_ids(env: &Env, ids: &Vec<u64>) {
+    env.storage().instance().set(&DataKey::OpenProposalIds, ids);
+}
+
+/// Track a newly created proposal as potentially pending.
+pub fn add_open_proposal_id(env: &Env, proposal_id: u64) {
+    let mut ids = get_open_proposal_ids(env).unwrap_or_else(|| Vec::new(env));
+    if !ids.contains(proposal_id) {
+        ids.push_back(proposal_id);
+    }
+    set_open_proposal_ids(env, &ids);
+}
+
+/// Remove a proposal ID from the pending-tracking list.
+pub fn remove_open_proposal_id(env: &Env, proposal_id: u64) {
+    let Some(ids) = get_open_proposal_ids(env) else {
+        return;
+    };
+    let mut filtered = Vec::new(env);
+    for id in ids.iter() {
+        if id != proposal_id {
+            filtered.push_back(id);
+        }
+    }
+    set_open_proposal_ids(env, &filtered);
+}
+
 /// Extend the TTL of a proposal and its action digest so both outlive the
 /// proposal's own `expires_at`; otherwise the digest could be evicted while
 /// the proposal is still executable.
@@ -2094,20 +2127,26 @@ pub fn try_increment_global_event_count(env: &Env) -> Result<u64, NavinError> {
 
 /// Returns true if the action hash is already within an active idempotency window.
 pub fn has_idempotency_window(env: &Env, action_hash: &BytesN<32>) -> bool {
-    env.storage()
-        .temporary()
-        .has(&DataKey::IdempotencyWindow(action_hash.clone()))
+    let key = DataKey::IdempotencyWindow(action_hash.clone());
+    let expires_at: Option<u64> = env.storage().temporary().try_get(&key).ok().flatten();
+    match expires_at {
+        Some(expires_at) => env.ledger().timestamp() <= expires_at,
+        // Missing entry, or legacy undecodable entry: not an active window.
+        None => false,
+    }
 }
 
 /// Record an action hash in temporary storage for `window_seconds`.
-/// The key expires naturally when the ledger TTL elapses - no cleanup needed.
+/// Stores the expiry timestamp so expiry follows configured time, not minimum TTL.
 pub fn set_idempotency_window(env: &Env, action_hash: &BytesN<32>, window_seconds: u64) {
     let key = DataKey::IdempotencyWindow(action_hash.clone());
     // Soroban temporary storage TTL is in ledgers. At ~5 s/ledger we convert
     // seconds to ledgers (rounding up, minimum 1).
     let ledgers = window_seconds.div_ceil(5).max(1) as u32;
-    env.storage().temporary().set(&key, &true);
-    env.storage().temporary().extend_ttl(&key, 0, ledgers);
+    let expires_at = env.ledger().timestamp().saturating_add(window_seconds);
+    env.storage().temporary().set(&key, &expires_at);
+    // Use target TTL as threshold so the entry is extended to at least the window.
+    env.storage().temporary().extend_ttl(&key, ledgers, ledgers);
 }
 
 // ============= Pause/Unpause Storage Functions =============

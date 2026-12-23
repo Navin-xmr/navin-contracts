@@ -139,6 +139,10 @@ pub enum DataKey {
     ArchivedShipment(u64),
     /// Per-shipment metadata key/value map, bounded by `ContractConfig::max_metadata_entries`.
     ShipmentMetadata(u64),
+    /// Bounded list of proposal IDs that may still be pending (not yet pruned).
+    /// Maintained on proposal creation/execution so re-init checks do not scan
+    /// the full proposal history.
+    OpenProposalIds,
 }
 
 /// Additional audit storage keys kept separate from [`DataKey`] because its

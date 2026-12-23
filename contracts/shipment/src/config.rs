@@ -8,7 +8,7 @@
 
 use crate::errors::NavinError;
 use crate::types::DataKey;
-use soroban_sdk::{contracttype, xdr::ToXdr, Address, BytesN, Env, TryFromVal};
+use soroban_sdk::{contracttype, xdr::ToXdr, Address, BytesN, Env, Map, Symbol, TryFromVal, Val};
 
 /// Contract configuration parameters stored in instance storage.
 ///
@@ -177,17 +177,88 @@ impl Default for ContractConfig {
 /// Retrieve the contract configuration from instance storage.
 ///
 /// If no configuration has been set, returns the default configuration.
+/// Decodes field-by-field so configs stored by older contract versions
+/// (missing newly added fields) load with defaults for missing fields.
 pub fn get_config(env: &Env) -> ContractConfig {
-    // Tolerate configs stored before `deadline_warning_seconds` was added
-    // (contracttype layout changed). Falling back to defaults keeps the contract
-    // usable; admins can re-apply custom config afterwards.
-    let key = DataKey::ContractConfig;
-    if !env.storage().instance().has(&key) {
+    let raw: Option<Map<Symbol, Val>> = env
+        .storage()
+        .instance()
+        .try_get(&DataKey::ContractConfig)
+        .ok()
+        .flatten();
+    let Some(raw) = raw else {
         return ContractConfig::default();
+    };
+
+    let defaults = ContractConfig::default();
+    let get_u32 = |name: &str, default: u32| -> u32 {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| u32::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_u64 = |name: &str, default: u64| -> u64 {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| u64::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_bool = |name: &str, default: bool| -> bool {
+        raw.get(soroban_sdk::Symbol::new(env, name))
+            .and_then(|v| bool::try_from_val(env, &v).ok())
+            .unwrap_or(default)
+    };
+    let get_opt_addr = |name: &str, default: Option<Address>| -> Option<Address> {
+        match raw.get(soroban_sdk::Symbol::new(env, name)) {
+            Some(v) => Option::<Address>::try_from_val(env, &v).unwrap_or(default),
+            None => default,
+        }
+    };
+
+    ContractConfig {
+        shipment_ttl_threshold: get_u32("shipment_ttl_threshold", defaults.shipment_ttl_threshold),
+        shipment_ttl_extension: get_u32("shipment_ttl_extension", defaults.shipment_ttl_extension),
+        min_status_update_interval: get_u64(
+            "min_status_update_interval",
+            defaults.min_status_update_interval,
+        ),
+        batch_operation_limit: get_u32("batch_operation_limit", defaults.batch_operation_limit),
+        max_metadata_entries: get_u32("max_metadata_entries", defaults.max_metadata_entries),
+        default_shipment_limit: get_u32("default_shipment_limit", defaults.default_shipment_limit),
+        multisig_min_admins: get_u32("multisig_min_admins", defaults.multisig_min_admins),
+        multisig_max_admins: get_u32("multisig_max_admins", defaults.multisig_max_admins),
+        proposal_expiry_seconds: get_u64(
+            "proposal_expiry_seconds",
+            defaults.proposal_expiry_seconds,
+        ),
+        deadline_grace_seconds: get_u64("deadline_grace_seconds", defaults.deadline_grace_seconds),
+        idempotency_window_seconds: get_u64(
+            "idempotency_window_seconds",
+            defaults.idempotency_window_seconds,
+        ),
+        auto_dispute_breach: get_bool("auto_dispute_breach", defaults.auto_dispute_breach),
+        max_milestones_per_shipment: get_u32(
+            "max_milestones_per_shipment",
+            defaults.max_milestones_per_shipment,
+        ),
+        max_notes_per_shipment: get_u32("max_notes_per_shipment", defaults.max_notes_per_shipment),
+        max_evidence_per_dispute: get_u32(
+            "max_evidence_per_dispute",
+            defaults.max_evidence_per_dispute,
+        ),
+        max_breaches_per_shipment: get_u32(
+            "max_breaches_per_shipment",
+            defaults.max_breaches_per_shipment,
+        ),
+        creation_quota_max: get_u32("creation_quota_max", defaults.creation_quota_max),
+        creation_quota_window_seconds: get_u64(
+            "creation_quota_window_seconds",
+            defaults.creation_quota_window_seconds,
+        ),
+        auto_mint_nft: get_bool("auto_mint_nft", defaults.auto_mint_nft),
+        settlement_nft_contract_id: get_opt_addr(
+            "settlement_nft_contract_id",
+            defaults.settlement_nft_contract_id,
+        ),
     }
-    let val: soroban_sdk::Val = env.storage().instance().get(&key).unwrap();
-    <ContractConfig as TryFromVal<Env, soroban_sdk::Val>>::try_from_val(env, &val)
-        .unwrap_or_default()
 }
 
 /// Store the contract configuration in instance storage.
