@@ -1570,6 +1570,38 @@ mod tests {
     }
 
     #[test]
+    fn salted_helper_reproduces_stored_digest_and_wrong_salt_differs() {
+        let (env, client, admin, _admin2) = setup_multisig();
+        let action = crate::types::AdminAction::TransferAdmin(Address::generate(&env));
+        let salt = wasm_hash(&env, 11);
+        let wrong_salt = wasm_hash(&env, 12);
+
+        let proposal_id = client.propose_action_with_salt(&admin, &action, &salt);
+        let stored = client.get_proposal_action_digest(&proposal_id).digest;
+
+        // The salted helper reproduces the stored digest.
+        assert_eq!(
+            client.compute_proposal_digest_with_salt(&proposal_id, &action, &salt),
+            stored
+        );
+        // A wrong salt gives a different digest.
+        assert_ne!(
+            client.compute_proposal_digest_with_salt(&proposal_id, &action, &wrong_salt),
+            stored
+        );
+
+        // The proposal records that it was salted; unsalted ones do not.
+        assert!(client.get_proposal(&proposal_id).salted);
+        crate::test_utils::advance_ledger_time(&env, 400);
+        let unsalted_id = client.propose_action(&admin, &action);
+        assert!(!client.get_proposal(&unsalted_id).salted);
+        assert_eq!(
+            client.compute_proposal_digest(&unsalted_id, &action),
+            client.get_proposal_action_digest(&unsalted_id).digest
+        );
+    }
+
+    #[test]
     fn salts_use_persistent_storage_not_instance_storage() {
         let (env, client, admin, _admin2) = setup_multisig();
         let action = crate::types::AdminAction::TransferAdmin(Address::generate(&env));

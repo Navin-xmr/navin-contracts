@@ -321,9 +321,52 @@ fn confirmation_hash(env: &Env, shipment_id: u64) -> Result<BytesN<32>, NavinErr
     storage::get_confirmation_hash(env, shipment_id).ok_or(NavinError::StatusHashNotFound)
 }
 
+/// Check that `nft_contract` can serve as the settlement proof NFT.
+///
+/// Shared by `configure_settlement_nft` and `update_config` (#1462): rejects
+/// this shipment contract's own address with `InvalidConfig`, and returns
+/// `NftConfigurationFailed` if the address does not expose `get_admin` or its
+/// admin is not this shipment contract (so it could not mint proofs).
+fn verify_settlement_nft(env: &Env, nft_contract: &Address) -> Result<(), NavinError> {
+    let shipment_contract = env.current_contract_address();
+    if *nft_contract == shipment_contract {
+        return Err(NavinError::InvalidConfig);
+    }
+
+    let nft_admin = match env.try_invoke_contract::<Address, soroban_sdk::Error>(
+        nft_contract,
+        &Symbol::new(env, "get_admin"),
+        Vec::new(env),
+    ) {
+        Ok(Ok(nft_admin)) => nft_admin,
+        _ => return Err(NavinError::NftConfigurationFailed),
+    };
+    if nft_admin != shipment_contract {
+        return Err(NavinError::NftConfigurationFailed);
+    }
+    Ok(())
+}
+
+/// Validate a shipment's payment milestone schedule at creation.
+///
+/// Shared by `create_shipment` and `create_shipments_batch`. Besides names,
+/// duplicates and percentages, the schedule length is capped by
+/// `max_milestones_per_shipment` (#1463): `record_milestone` and
+/// `record_milestones_batch` refuse to record more checkpoints than that
+/// limit, so a longer schedule could never be paid out in full. Ordinary
+/// (non-payment) checkpoints draw on the same per-shipment budget, so a
+/// schedule exactly at the limit leaves no room for them. The limit is only
+/// checked here, at creation: lowering it later does not affect reads of
+/// existing shipments.
 fn validate_milestones(env: &Env, milestones: &Vec<(Symbol, u32)>) -> Result<(), NavinError> {
     if milestones.is_empty() {
         return Ok(());
+    }
+
+    // Reject schedules that could never be recorded in full. Runs before the
+    // pairwise duplicate check so oversized input is rejected cheaply.
+    if milestones.len() > config::get_config(env).max_milestones_per_shipment {
+        return Err(NavinError::MilestoneLimitExceeded);
     }
 
     // Validate all milestone symbols for bounded usage
@@ -2918,6 +2961,7 @@ impl NavinShipment {
     /// * `NavinError::InvalidShipmentParticipants` - Participants are not distinct.
     /// * `NavinError::InvalidHash` - `data_hash` is all zeros.
     /// * `NavinError::MilestoneSumInvalid` - Milestone percentages do not sum to 100%.
+    /// * `NavinError::MilestoneLimitExceeded` - More payment milestones than `max_milestones_per_shipment`.
     /// * `NavinError::CounterOverflow` - Shipment counter overflow.
     /// * `NavinError::InvalidShipmentDeadline` - Deadline is not strictly in the future.
     ///
@@ -3060,6 +3104,7 @@ impl NavinShipment {
     /// * `NavinError::InvalidShipmentParticipants` - If sender, receiver, and carrier are not distinct for any shipment.
     /// * `NavinError::InvalidHash` - If any data_hash is all zeros.
     /// * `NavinError::MilestoneSumInvalid` - If payment milestones are invalid per item.
+    /// * `NavinError::MilestoneLimitExceeded` - If an item has more payment milestones than `max_milestones_per_shipment`.
     /// * `NavinError::InvalidShipmentDeadline` - If the deadline is not strictly in the future.
     ///
     /// # Examples
@@ -4763,15 +4808,16 @@ impl NavinShipment {
         }
 
         if let Some(idx) = found_index {
-            let mut already_paid = false;
-            for paid_symbol in mut_shipment.paid_milestones.iter() {
-                if paid_symbol == checkpoint {
-                    already_paid = true;
-                    break;
-                }
-            }
+            // A milestone is done once it is completed, whether or not it
+            // released tokens: an unfunded milestone is completed but never
+            // paid (#1461), and must not be recorded a second time either.
+            let already_done = mut_shipment.paid_milestones.iter().any(|p| p == checkpoint)
+                || mut_shipment
+                    .milestones_completed
+                    .iter()
+                    .any(|c| c == checkpoint);
 
-            if already_paid {
+            if already_done {
                 return Err(NavinError::MilestoneAlreadyPaid);
             }
 
@@ -4785,17 +4831,17 @@ impl NavinShipment {
 
             let milestone = mut_shipment.payment_milestones.get(idx as u32).unwrap();
 
+            // Always mark the milestone completed: sequential ordering counts
+            // `milestones_completed`, so later milestones on an unfunded
+            // shipment can still be recorded in order (#1461).
             mut_shipment
                 .milestones_completed
                 .push_back(checkpoint.clone());
-            if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
-                mut_shipment.paid_milestones.push_back(checkpoint.clone());
-            }
 
-            // Calculate total percentage paid including this one
+            // Calculate total percentage completed including this one
             let mut total_pct_paid = 0;
             for (m_sym, m_pct) in mut_shipment.payment_milestones.iter() {
-                if mut_shipment.paid_milestones.iter().any(|p| p == m_sym) {
+                if mut_shipment.milestones_completed.iter().any(|p| p == m_sym) {
                     total_pct_paid += m_pct;
                 }
             }
@@ -4806,15 +4852,23 @@ impl NavinShipment {
                 checked_mul_div_i128(mut_shipment.total_escrow, milestone.1 as i128, 100)?
             };
 
-            events::emit_milestone_payment_released(
-                &env,
-                shipment_id,
-                &checkpoint,
-                release_amount,
-                &mut_shipment.carrier,
-                &mut_shipment.status,
-            );
-            internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
+            // Only a milestone that actually releases tokens is "paid": it is
+            // listed in `paid_milestones` and emits `milestone_payment_released`.
+            // An unfunded milestone stays completed but unpaid (#1461).
+            if release_amount > 0 {
+                if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
+                    mut_shipment.paid_milestones.push_back(checkpoint.clone());
+                }
+                events::emit_milestone_payment_released(
+                    &env,
+                    shipment_id,
+                    &checkpoint,
+                    release_amount,
+                    &mut_shipment.carrier,
+                    &mut_shipment.status,
+                );
+                internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
+            }
         }
 
         finalize_if_settled(&env, &mut mut_shipment);
@@ -4904,10 +4958,15 @@ impl NavinShipment {
         // this batch so duplicates fail atomically with MilestoneAlreadyPaid.
         let mut seen_payment_checkpoints: Vec<Symbol> = Vec::new(&env);
         for (checkpoint, _) in milestones.iter() {
+            // Completed-but-unpaid (unfunded) milestones count as done too (#1461).
             let already_paid = shipment
                 .paid_milestones
                 .iter()
-                .any(|paid| paid == checkpoint);
+                .any(|paid| paid == checkpoint)
+                || shipment
+                    .milestones_completed
+                    .iter()
+                    .any(|done| done == checkpoint);
             if already_paid {
                 return Err(NavinError::MilestoneAlreadyPaid);
             }
@@ -4994,12 +5053,11 @@ impl NavinShipment {
 
                 let payment_milestone = mut_shipment.payment_milestones.get(idx as u32).unwrap();
 
+                // Always mark completed so sequential ordering keeps working on
+                // unfunded shipments; only a real release marks it paid (#1461).
                 mut_shipment
                     .milestones_completed
                     .push_back(checkpoint.clone());
-                if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
-                    mut_shipment.paid_milestones.push_back(checkpoint.clone());
-                }
 
                 // #697 — recompute total percentage paid including this
                 // milestone. When it reaches 100%, release whatever
@@ -5012,7 +5070,7 @@ impl NavinShipment {
                 // single-milestone record_milestone path.
                 let mut total_pct_paid: u32 = 0;
                 for (m_sym, m_pct) in mut_shipment.payment_milestones.iter() {
-                    if mut_shipment.paid_milestones.iter().any(|p| p == m_sym) {
+                    if mut_shipment.milestones_completed.iter().any(|p| p == m_sym) {
                         total_pct_paid += m_pct;
                     }
                 }
@@ -5027,16 +5085,21 @@ impl NavinShipment {
                     )?
                 };
 
-                events::emit_milestone_payment_released(
-                    &env,
-                    shipment_id,
-                    &checkpoint,
-                    release_amount,
-                    &mut_shipment.carrier,
-                    &mut_shipment.status,
-                );
-                internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
-                released_this_milestone = release_amount;
+                if release_amount > 0 {
+                    if !mut_shipment.paid_milestones.iter().any(|m| m == checkpoint) {
+                        mut_shipment.paid_milestones.push_back(checkpoint.clone());
+                    }
+                    events::emit_milestone_payment_released(
+                        &env,
+                        shipment_id,
+                        &checkpoint,
+                        release_amount,
+                        &mut_shipment.carrier,
+                        &mut_shipment.status,
+                    );
+                    internal_release_escrow(&env, &mut mut_shipment, release_amount)?;
+                    released_this_milestone = release_amount;
+                }
             }
 
             release_amounts.push_back(released_this_milestone);
@@ -5161,10 +5224,14 @@ impl NavinShipment {
             checked_mul_div_i128(shipment.total_escrow, ms_config.1 as i128, 100)?
         };
 
+        // Always mark the milestone completed so sequential ordering keeps
+        // working on unfunded shipments; only a real release marks it paid
+        // and emits `milestone_payment_released` (#1461).
+        shipment
+            .milestones_completed
+            .push_back(milestone_name.clone());
+
         if release_amount > 0 {
-            shipment
-                .milestones_completed
-                .push_back(milestone_name.clone());
             // Keep paid_milestones in sync for backward compatibility
             let mut in_paid = false;
             for ms in shipment.paid_milestones.iter() {
@@ -7137,7 +7204,12 @@ impl NavinShipment {
     /// # Errors
     /// * `NavinError::NotInitialized` - If contract is not initialized.
     /// * `NavinError::Unauthorized` - If caller is not the admin.
-    /// * `NavinError::InvalidConfig` - If the configuration is invalid.
+    /// * `NavinError::InvalidConfig` - If the configuration is invalid, or if
+    ///   `settlement_nft_contract_id` is set to this contract's own address.
+    /// * `NavinError::NftConfigurationFailed` - If `settlement_nft_contract_id`
+    ///   changes to an address that does not expose `get_admin` or whose admin
+    ///   is not this shipment contract. Nothing is stored in that case. An
+    ///   unchanged address is not re-checked, and `None` disables minting.
     ///
     /// # Examples
     /// ```rust
@@ -7173,6 +7245,17 @@ impl NavinShipment {
             return Err(NavinError::InvalidConfig);
         }
 
+        // Apply the same NFT checks as `configure_settlement_nft` when the
+        // settlement NFT address changes to a new `Some` value (#1462). An
+        // unchanged address skips the external call, and `None` disables
+        // minting without any check.
+        if let Some(nft_contract) = &new_config.settlement_nft_contract_id {
+            let current = config::get_config(&env).settlement_nft_contract_id;
+            if current.as_ref() != Some(nft_contract) {
+                verify_settlement_nft(&env, nft_contract)?;
+            }
+        }
+
         // Store the new configuration (validates checksum isn't zero)
         config::set_config(&env, &new_config)?;
         // Config is the source of truth for shipment limit; drop legacy override key.
@@ -7205,23 +7288,8 @@ impl NavinShipment {
         admin.require_auth();
         require_admin(&env, &admin)?;
 
-        let shipment_contract = env.current_contract_address();
-        if nft_contract == shipment_contract {
-            return Err(NavinError::InvalidConfig);
-        }
-
         let _ = (name, nft_symbol);
-        let nft_admin = match env.try_invoke_contract::<Address, soroban_sdk::Error>(
-            &nft_contract,
-            &Symbol::new(&env, "get_admin"),
-            Vec::new(&env),
-        ) {
-            Ok(Ok(nft_admin)) => nft_admin,
-            _ => return Err(NavinError::NftConfigurationFailed),
-        };
-        if nft_admin != shipment_contract {
-            return Err(NavinError::NftConfigurationFailed);
-        }
+        verify_settlement_nft(&env, &nft_contract)?;
 
         let mut new_config = config::get_config(&env);
         new_config.settlement_nft_contract_id = Some(nft_contract);
@@ -7948,9 +8016,16 @@ impl NavinShipment {
 
     /// Retrieve the stored action digest for a proposal.
     ///
-    /// The digest is computed and stored when `propose_action` is called.
-    /// Off-chain signers can recompute `sha256(proposal_id_be_u64 || action_xdr)`
-    /// to verify the exact payload before approving.
+    /// The digest is computed and stored when the proposal is created.
+    /// Off-chain signers can recompute it to verify the exact payload before
+    /// approving. The formula depends on how the proposal was made, which
+    /// `Proposal::salted` records:
+    /// * `propose_action` (unsalted):
+    ///   `sha256(proposal_id_be_u64 || action_xdr)` — reproduce it with
+    ///   `compute_proposal_digest`.
+    /// * `propose_action_with_salt` (salted):
+    ///   `sha256(proposal_id_be_u64 || action_xdr || salt)` — reproduce it
+    ///   with `compute_proposal_digest_with_salt`, given the proposer's salt.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -7973,7 +8048,12 @@ impl NavinShipment {
     /// Compute the action digest for an `AdminAction` without storing it.
     ///
     /// Pure helper for off-chain tooling: returns the same digest that
-    /// `propose_action` would store, so callers can verify before submitting.
+    /// `propose_action` would store, `sha256(proposal_id_be_u64 || action_xdr)`,
+    /// so callers can verify before submitting.
+    ///
+    /// This covers unsalted proposals only. For a proposal created with
+    /// `propose_action_with_salt` (`Proposal::salted == true`), use
+    /// `compute_proposal_digest_with_salt` instead.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -7988,6 +8068,33 @@ impl NavinShipment {
         action: crate::types::AdminAction,
     ) -> BytesN<32> {
         proposals::compute_action_digest(&env, proposal_id, &action, None)
+    }
+
+    /// Compute the action digest of a salted proposal without storing it.
+    ///
+    /// Pure helper for off-chain tooling: returns the same digest that
+    /// `propose_action_with_salt` would store,
+    /// `sha256(proposal_id_be_u64 || action_xdr || salt)`. A different salt
+    /// gives a different digest.
+    ///
+    /// For an unsalted proposal (`Proposal::salted == false`), use
+    /// `compute_proposal_digest` instead.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `proposal_id` - The proposal ID to bind into the digest.
+    /// * `action` - The action to hash.
+    /// * `salt` - The 32-byte salt the proposer passed to `propose_action_with_salt`.
+    ///
+    /// # Returns
+    /// * `BytesN<32>` - The SHA-256 digest.
+    pub fn compute_proposal_digest_with_salt(
+        env: Env,
+        proposal_id: u64,
+        action: crate::types::AdminAction,
+        salt: BytesN<32>,
+    ) -> BytesN<32> {
+        proposals::compute_action_digest(&env, proposal_id, &action, Some(&salt))
     }
 
     /// Compute a deterministic SHA-256 hash of an ordered list of values.

@@ -125,6 +125,7 @@ pub fn propose_action_inner(
         created_at: now,
         expires_at,
         executed: false,
+        salted: salt.is_some(),
     };
 
     storage::set_proposal(env, &proposal);
