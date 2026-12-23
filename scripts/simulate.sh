@@ -15,18 +15,32 @@
 #     (or source .env.testnet after running ./scripts/deploy-testnet.sh)
 #
 # Environment variables:
-#   STELLAR_NETWORK      local | testnet | mainnet   (default: local)
-#   STELLAR_RPC_URL      RPC endpoint (auto-set for local/testnet)
-#   STELLAR_IDENTITY     Stellar account key alias   (default: default)
+#   STELLAR_NETWORK      local | testnet | mainnet   (default: testnet)
+#                        Selected in scripts/testnet-config.sh, shared with
+#                        deploy-testnet.sh and init-testnet.sh.
+#   STELLAR_RPC_URL      RPC endpoint (set by the shared config for each network)
+#   STELLAR_IDENTITY     Stellar account key alias   (default: navin-testnet)
+#   CARRIER_IDENTITY     Key alias used as the source for carrier calls
+#                        (update_status, report_condition_breach)
+#                        (default: STELLAR_IDENTITY)
 #   SHIPMENT_CONTRACT_ID Deployed shipment contract address
 #   TOKEN_CONTRACT_ID    Deployed token contract address
+#   SHIPMENT_ID          Existing shipment for the per-shipment methods (default: 1)
+#   RECEIVER_ADDR        Receiver for create_shipment (required for all / create_shipment)
+#   CARRIER_ADDR         Carrier for create_shipment and carrier calls (required for
+#                        all / create_shipment, update_status, report_condition_breach)
 #   SHIPMENT_SCHEMA      Contract schema JSON used to check flag names
 #                        (default: docs/contract-schema.shipment.json)
 #
 # Exit status:
-#   0 when every simulation succeeds, 1 when any simulation fails (including
-#   argument errors). In `all` mode every method is still attempted; failures
-#   are recorded and summarised at the end.
+#   0 when every simulation the script ran succeeds.
+#   1 when any simulation fails, when an argument is wrong (unknown method, flag
+#   not in the schema), or when a required setting is missing or invalid
+#   (SHIPMENT_CONTRACT_ID, RECEIVER_ADDR, CARRIER_ADDR, distinct participants).
+#   Setting checks run before any RPC call. In `all` mode every method is still
+#   attempted after a simulation failure; failures are summarised at the end.
+#   `initialize` is not part of `all`: run `simulate.sh initialize` only against
+#   a contract that has not been initialized yet.
 #
 # What simulation does:
 #   Calls simulateTransaction on the Stellar RPC without signing or submitting.
@@ -45,33 +59,19 @@ set -euo pipefail
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-NETWORK="${STELLAR_NETWORK:-local}"
-
-case "$NETWORK" in
-  local)
-    RPC_URL="${STELLAR_RPC_URL:-http://localhost:8000/rpc}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Standalone Network ; February 2017}"
-    ;;
-  testnet)
-    RPC_URL="${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org:443}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}"
-    ;;
-  mainnet)
-    RPC_URL="${STELLAR_RPC_URL:-https://soroban.stellar.org:443}"
-    NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Public Global Stellar Network ; September 2015}"
-    ;;
-  *)
-    echo "ERROR: Unknown STELLAR_NETWORK='$NETWORK'. Use local | testnet | mainnet."
-    exit 1
-    ;;
-esac
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=testnet-config.sh
+source "$SCRIPT_DIR/testnet-config.sh"
+select_stellar_network || exit 1
+
 SCHEMA="${SHIPMENT_SCHEMA:-$SCRIPT_DIR/../docs/contract-schema.shipment.json}"
 
-IDENTITY="${STELLAR_IDENTITY:-default}"
+IDENTITY="$STELLAR_IDENTITY"
+CARRIER_IDENTITY="${CARRIER_IDENTITY:-$IDENTITY}"
 CONTRACT_ID="${SHIPMENT_CONTRACT_ID:-}"
 TOKEN_ID="${TOKEN_CONTRACT_ID:-}"
+RECEIVER_ADDR="${RECEIVER_ADDR:-}"
+CARRIER_ADDR="${CARRIER_ADDR:-}"
 METHOD="${1:-all}"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -80,6 +80,36 @@ check_deps() {
   if ! command -v stellar &>/dev/null; then
     echo "ERROR: 'stellar' CLI not found."
     echo "  Install: https://github.com/stellar/stellar-cli?tab=readme-ov-file#install"
+    exit 1
+  fi
+}
+
+# Checks run before any RPC call. Exits 1 on the first problem found.
+require_shipment_participants() {
+  local problems=0
+  if [[ -z "$RECEIVER_ADDR" ]]; then
+    echo "ERROR: RECEIVER_ADDR is not set. create_shipment needs a receiver address."
+    problems=1
+  fi
+  if [[ -z "$CARRIER_ADDR" ]]; then
+    echo "ERROR: CARRIER_ADDR is not set. create_shipment needs a carrier address."
+    problems=1
+  fi
+  if [[ "$problems" -ne 0 ]]; then
+    echo "  Set both to Stellar addresses that are different from each other and from the sender (STELLAR_IDENTITY)."
+    exit 1
+  fi
+  if [[ "$RECEIVER_ADDR" == "$ADMIN_ADDR" || "$CARRIER_ADDR" == "$ADMIN_ADDR" || "$RECEIVER_ADDR" == "$CARRIER_ADDR" ]]; then
+    echo "ERROR: sender, RECEIVER_ADDR and CARRIER_ADDR must be three different addresses."
+    echo "  The contract rejects equal participants with InvalidShipmentParticipants."
+    echo "  sender=$ADMIN_ADDR receiver=$RECEIVER_ADDR carrier=$CARRIER_ADDR"
+    exit 1
+  fi
+}
+
+require_carrier_addr() {
+  if [[ -z "$CARRIER_ADDR" ]]; then
+    echo "ERROR: CARRIER_ADDR is not set. Carrier calls need the shipment's carrier address."
     exit 1
   fi
 }
@@ -176,9 +206,9 @@ simulate() {
 
   if stellar contract invoke \
     --id        "$CONTRACT_ID" \
-    --source    "$IDENTITY" \
-    --rpc-url   "$RPC_URL" \
-    --network-passphrase "$NETWORK_PASSPHRASE" \
+    --source    "${SIM_SOURCE:-$IDENTITY}" \
+    --rpc-url   "$STELLAR_RPC_URL" \
+    --network-passphrase "$STELLAR_NETWORK_PASSPHRASE" \
     --send=no \
     -- "$@" 2>&1; then
     echo "OK: $label"
@@ -205,15 +235,13 @@ sim_initialize() {
 
 sim_create_shipment() {
   require_contract_id
-  local receiver="${RECEIVER_ADDR:-${ADMIN_ADDR}}"
-  local carrier="${CARRIER_ADDR:-${ADMIN_ADDR}}"
   local deadline=$(( $(date +%s) + 86400 ))  # 24 h from now
 
   simulate "create_shipment(sender, receiver, carrier, data_hash, payment_milestones, deadline)" \
     create_shipment \
     --sender             "$ADMIN_ADDR" \
-    --receiver           "$receiver" \
-    --carrier            "$carrier" \
+    --receiver           "$RECEIVER_ADDR" \
+    --carrier            "$CARRIER_ADDR" \
     --data_hash          "$DUMMY_HASH" \
     --payment_milestones "[]" \
     --deadline           "$deadline"
@@ -223,10 +251,14 @@ sim_update_status() {
   require_contract_id
   local shipment_id="${SHIPMENT_ID:-1}"
 
+  require_carrier_addr
+  # Carrier call: signed by the carrier identity, caller is the carrier address.
+  local SIM_SOURCE="$CARRIER_IDENTITY"
+
   # Unit enum variants are passed as a bare JSON string.
   simulate "update_status(caller, shipment_id=$shipment_id, InTransit, data_hash)" \
     update_status \
-    --caller      "$ADMIN_ADDR" \
+    --caller      "$CARRIER_ADDR" \
     --shipment_id "$shipment_id" \
     --new_status  '"InTransit"' \
     --data_hash   "$DUMMY_HASH"
@@ -257,10 +289,12 @@ sim_raise_dispute() {
 sim_report_condition_breach() {
   require_contract_id
   local shipment_id="${SHIPMENT_ID:-1}"
+  require_carrier_addr
+  local SIM_SOURCE="$CARRIER_IDENTITY"
 
   simulate "report_condition_breach(carrier, shipment_id=$shipment_id, TamperDetected, Critical, data_hash)" \
     report_condition_breach \
-    --carrier     "$ADMIN_ADDR" \
+    --carrier     "$CARRIER_ADDR" \
     --shipment_id "$shipment_id" \
     --breach_type '"TamperDetected"' \
     --severity    '"Critical"' \
@@ -279,10 +313,14 @@ check_deps
 
 echo ""
 echo "Navin Shipment Contract — Transaction Simulation"
-echo "Network  : $NETWORK ($RPC_URL)"
+echo "Network  : $STELLAR_NETWORK ($STELLAR_RPC_URL)"
 echo "Identity : $IDENTITY"
 echo "Contract : ${CONTRACT_ID:-<not set>}"
 echo ""
+
+case "$METHOD" in
+  all|create_shipment) require_shipment_participants ;;
+esac
 
 case "$METHOD" in
   initialize)             sim_initialize ;;
@@ -293,7 +331,6 @@ case "$METHOD" in
   report_condition_breach) sim_report_condition_breach ;;
   get_contract_config)    sim_get_contract_config ;;
   all)
-    sim_initialize
     sim_create_shipment
     sim_update_status
     sim_deposit_escrow

@@ -97,6 +97,9 @@ jobs:
           sudo apt-get install -y shellcheck
           shellcheck --source-path=scripts -x scripts/*.sh
 
+      - name: Test generated .env.testnet
+        run: bash scripts/test-env-testnet.sh
+
   wasm-build:
     name: Build WASM Contracts
     runs-on: ubuntu-latest

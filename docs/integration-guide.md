@@ -16,14 +16,15 @@ Complete guide for integrating the Navin shipment tracking smart contract with y
 2. [Contract Schema (ABI)](#contract-schema-abi)
 3. [Event Payload Schemas](#event-payload-schemas)
 4. [Setup & Configuration](#setup--configuration)
-5. [Contract Invocation](#contract-invocation)
-6. [Immutable Provenance Queries](#immutable-provenance-queries)
-7. [Event Listening](#event-listening)
-8. [Transaction Verification](#transaction-verification)
-9. [Complete Examples](#complete-examples)
-10. [Best Practices](#best-practices)
-11. [Error Code Mapping](#error-code-mapping)
-12. [Testing](#testing)
+5. [Off-Chain Data Hash](#off-chain-data-hash)
+6. [Contract Invocation](#contract-invocation)
+7. [Immutable Provenance Queries](#immutable-provenance-queries)
+8. [Event Listening](#event-listening)
+9. [Transaction Verification](#transaction-verification)
+10. [Complete Examples](#complete-examples)
+11. [Best Practices](#best-practices)
+12. [Error Code Mapping](#error-code-mapping)
+13. [Testing](#testing)
 
 ## Contract Schema (ABI)
 
@@ -298,6 +299,88 @@ export class StellarService {
 }
 ```
 
+## Off-Chain Data Hash
+
+Every `data_hash` sent on-chain is the SHA-256 of the canonical JSON form of the
+off-chain record. Use this one helper everywhere a hash is created or verified,
+so every backend produces the same bytes:
+
+```typescript
+import { createHash } from "crypto";
+
+/**
+ * Canonical JSON: the exact bytes that are hashed.
+ * - Object keys are sorted by UTF-16 code unit order at every depth.
+ * - Array order is kept.
+ * - Strings use standard JSON escaping; `null`, `true` and `false` are literal.
+ * - Finite numbers use ECMAScript number-to-string (`1e21`, `-0` becomes `0`).
+ *   `NaN` and `Infinity` become `null`.
+ * - Object properties whose value is `undefined` or a function are omitted.
+ *   In arrays, `undefined` or a function becomes `null`.
+ * - No whitespace between tokens.
+ * - Convert `Date` values to ISO 8601 strings before hashing. `bigint`
+ *   and `symbol` values are rejected.
+ */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "null";
+  }
+  if (Array.isArray(value)) {
+    return (
+      "[" +
+      value
+        .map((v) => (v === undefined || typeof v === "function" ? "null" : canonicalJson(v)))
+        .join(",") +
+      "]"
+    );
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const members = Object.keys(record)
+      .sort()
+      .filter((k) => record[k] !== undefined && typeof record[k] !== "function")
+      .map((k) => JSON.stringify(k) + ":" + canonicalJson(record[k]));
+    return "{" + members.join(",") + "}";
+  }
+  throw new TypeError(`canonicalJson: unsupported value type ${typeof value}`);
+}
+
+/** SHA-256 of the UTF-8 canonical JSON, as lowercase hex (64 characters). */
+export function hashOffChainData(data: unknown): string {
+  return createHash("sha256").update(canonicalJson(data), "utf8").digest("hex");
+}
+```
+
+Other languages can reproduce the hash by following the same rules: sort keys
+recursively, keep array order, omit `undefined`, encode as UTF-8, then take
+SHA-256 in hex.
+
+**Test vector.** This input (with keys in any order) must hash to the value below:
+
+```json
+{"description":"Test shipment","weight":10.5,"dimensions":{"length":120,"width":80,"height":30},"specialInstructions":"Handle with care","photos":["a.jpg","b.jpg"],"documents":[]}
+```
+
+Canonical form (one line, no spaces):
+
+```
+{"description":"Test shipment","dimensions":{"height":30,"length":120,"width":80},"documents":[],"photos":["a.jpg","b.jpg"],"specialInstructions":"Handle with care","weight":10.5}
+```
+
+Expected hash: `5e365350558a492ed43d7d5678598301945e028fe1c5c6b4bc5b6acca79da403`
+
+> **Warning: hashes from the old snippet.** Earlier versions of this guide used
+> `JSON.stringify(data, Object.keys(data).sort())`. The array is an allow-list
+> of property names applied at every depth, so nested keys that are not also
+> top-level keys were dropped. For the example above, `dimensions` serialized
+> as `{}`, and changing `dimensions.length` did not change the hash. Hashes made
+> with that snippet do not cover nested fields. Recompute them with
+> `hashOffChainData` and re-anchor the affected records before relying on
+> `verifyShipmentIntegrity` for them.
+
 ## Contract Invocation
 
 ### Understanding ShipmentStatus Enum Encoding
@@ -357,7 +440,7 @@ export class ShipmentService extends StellarService {
   }) {
     try {
       // 1. Hash the off-chain data
-      const dataHash = this.hashOffChainData(shipmentData.offChainData);
+      const dataHash = hashOffChainData(shipmentData.offChainData);
 
       // 2. Prepare contract arguments
       const milestones = shipmentData.paymentMilestones.map((m) => ({
@@ -416,7 +499,7 @@ export class ShipmentService extends StellarService {
     newStatus: string,
     offChainData: any,
   ) {
-    const dataHash = this.hashOffChainData(offChainData);
+    const dataHash = hashOffChainData(offChainData);
 
     // Encode newStatus as a contract enum variant (e.g., { tag: 'InTransit' })
     const statusScVal = nativeToScVal(
@@ -461,7 +544,7 @@ export class ShipmentService extends StellarService {
     checkpoint: string,
     offChainData: any,
   ) {
-    const dataHash = this.hashOffChainData(offChainData);
+    const dataHash = hashOffChainData(offChainData);
 
     // Encode checkpoint as a contract enum variant (e.g., { tag: 'Pickup' })
     const checkpointScVal = nativeToScVal(
@@ -494,11 +577,6 @@ export class ShipmentService extends StellarService {
       txHash: result.hash,
       dataHash,
     };
-  }
-
-  private hashOffChainData(data: any): string {
-    const jsonString = JSON.stringify(data, Object.keys(data).sort());
-    return createHash("sha256").update(jsonString).digest("hex");
   }
 }
 ```
@@ -937,7 +1015,7 @@ export class VerificationService extends StellarService {
       }
 
       // 4. Verify data hash
-      const computedHash = this.hashOffChainData(dbShipment.fullData);
+      const computedHash = hashOffChainData(dbShipment.fullData);
       if (computedHash !== onChainShipment.dataHash) {
         issues.push("Data hash mismatch - data may be corrupted");
       }
@@ -1000,11 +1078,6 @@ export class VerificationService extends StellarService {
       console.error("Failed to extract data hash:", error);
       return "";
     }
-  }
-
-  private hashOffChainData(data: any): string {
-    const jsonString = JSON.stringify(data, Object.keys(data).sort());
-    return createHash("sha256").update(jsonString).digest("hex");
   }
 }
 ```
