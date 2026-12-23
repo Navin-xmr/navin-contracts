@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// Archiving a terminal shipment drops the whole hash log — including the
-    /// archived shipment itself, which `purge_status_hashes` previously failed
+    /// archived shipment itself, which `purge_archived_shipment_state` previously failed
     /// to match because it only looked in persistent storage.
     #[test]
     fn test_status_hash_log_purged_on_archival() {
@@ -432,5 +432,177 @@ mod tests {
             client.try_get_status_hash(&shipment_id, &ShipmentStatus::AtCheckpoint, &0),
             Err(Ok(NavinError::StatusHashNotFound))
         );
+    }
+
+    // ── #1359: delivery confirmations in the status-hash log ────────────────
+
+    #[test]
+    fn test_confirm_delivery_appends_delivered_status_hash() {
+        let (env, client, admin, _token) = setup_initialized();
+        let shipment_id = create_shipment(&client, &admin, &visit_hash(&env, 0));
+        let shipment = client.get_shipment(&shipment_id);
+        let receiver = shipment.receiver;
+
+        let transit_hash = visit_hash(&env, 1);
+        start_transit(&env, &client, shipment_id, &transit_hash);
+
+        let pod_hash = visit_hash(&env, 2);
+        client.confirm_delivery(&receiver, &shipment_id, &pod_hash);
+
+        let delivered = client.get_status_hash(&shipment_id, &ShipmentStatus::Delivered, &0);
+        assert_eq!(delivered.status, ShipmentStatus::Delivered);
+        assert_eq!(delivered.data_hash, pod_hash);
+        assert_eq!(delivered.actor, receiver);
+        assert_eq!(delivered.visit_index, 0);
+
+        assert!(client.verify_data_hash(&shipment_id, &ShipmentStatus::Delivered, &0, &pod_hash));
+        client.assert_data_hash(&shipment_id, &ShipmentStatus::Delivered, &0, &pod_hash);
+
+        // Full lifecycle history contains both transit and delivery entries in order.
+        let history = client.get_status_hash_history(&shipment_id);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.get(0).unwrap().status, ShipmentStatus::InTransit);
+        assert_eq!(history.get(1).unwrap().status, ShipmentStatus::Delivered);
+        assert_eq!(history.get(1).unwrap().data_hash, pod_hash);
+        assert_eq!(history.get(1).unwrap().actor, receiver);
+    }
+
+    #[test]
+    fn test_confirm_partial_delivery_appends_each_slice_and_final_delivered() {
+        let (env, client, admin, _token) = setup_initialized();
+        let shipment_id = create_shipment(&client, &admin, &visit_hash(&env, 0));
+        let shipment = client.get_shipment(&shipment_id);
+        let company = shipment.sender;
+        let receiver = shipment.receiver;
+
+        client.deposit_escrow(&company, &shipment_id, &1_000_001);
+        let transit_hash = visit_hash(&env, 1);
+        start_transit(&env, &client, shipment_id, &transit_hash);
+
+        let slice1 = visit_hash(&env, 10);
+        let slice2 = visit_hash(&env, 11);
+        let slice3 = visit_hash(&env, 12);
+
+        client.confirm_partial_delivery(&receiver, &shipment_id, &slice1, &33);
+        client.confirm_partial_delivery(&receiver, &shipment_id, &slice2, &33);
+        client.confirm_partial_delivery(&receiver, &shipment_id, &slice3, &34);
+
+        let p0 = client.get_status_hash(&shipment_id, &ShipmentStatus::PartiallyDelivered, &0);
+        assert_eq!(p0.data_hash, slice1);
+        assert_eq!(p0.actor, receiver);
+        assert_eq!(p0.visit_index, 0);
+
+        let p1 = client.get_status_hash(&shipment_id, &ShipmentStatus::PartiallyDelivered, &1);
+        assert_eq!(p1.data_hash, slice2);
+        assert_eq!(p1.actor, receiver);
+        assert_eq!(p1.visit_index, 1);
+
+        let d0 = client.get_status_hash(&shipment_id, &ShipmentStatus::Delivered, &0);
+        assert_eq!(d0.data_hash, slice3);
+        assert_eq!(d0.actor, receiver);
+        assert_eq!(d0.visit_index, 0);
+
+        assert!(client.verify_data_hash(
+            &shipment_id,
+            &ShipmentStatus::PartiallyDelivered,
+            &0,
+            &slice1
+        ));
+        assert!(client.verify_data_hash(
+            &shipment_id,
+            &ShipmentStatus::PartiallyDelivered,
+            &1,
+            &slice2
+        ));
+        assert!(client.verify_data_hash(&shipment_id, &ShipmentStatus::Delivered, &0, &slice3));
+
+        let history = client.get_status_hash_history(&shipment_id);
+        assert_eq!(history.len(), 4);
+        assert_eq!(history.get(0).unwrap().status, ShipmentStatus::InTransit);
+        assert_eq!(
+            history.get(1).unwrap().status,
+            ShipmentStatus::PartiallyDelivered
+        );
+        assert_eq!(
+            history.get(2).unwrap().status,
+            ShipmentStatus::PartiallyDelivered
+        );
+        assert_eq!(history.get(3).unwrap().status, ShipmentStatus::Delivered);
+    }
+
+    #[test]
+    fn test_many_partial_slices_do_not_evict_transit_entries() {
+        let (env, client, admin, _token) = setup_initialized();
+        let shipment_id = create_shipment(&client, &admin, &visit_hash(&env, 0));
+        let shipment = client.get_shipment(&shipment_id);
+        let company = shipment.sender;
+        let receiver = shipment.receiver;
+
+        client.deposit_escrow(&company, &shipment_id, &100_000);
+
+        let transit_hash = visit_hash(&env, 1);
+        let carrier = start_transit(&env, &client, shipment_id, &transit_hash);
+        let checkpoint_hash = visit_hash(&env, 2);
+        client.update_status(
+            &carrier,
+            &shipment_id,
+            &ShipmentStatus::AtCheckpoint,
+            &checkpoint_hash,
+        );
+        advance_past_rate_limit(&env);
+
+        // Submit 24 partial slices (2% each = 48%) followed by a final 52% slice.
+        // That exceeds MAX_STATUS_HASHES_PER_SHIPMENT (20), so older partial slices
+        // must wrap out while earlier transit/checkpoint entries remain intact.
+        let slice_count: u32 = MAX_STATUS_HASHES_PER_SHIPMENT + 4;
+        for i in 0..slice_count {
+            let h = visit_hash(&env, (i as u8).wrapping_add(10));
+            client.confirm_partial_delivery(&receiver, &shipment_id, &h, &2);
+        }
+        let final_hash = visit_hash(&env, 99);
+        let remaining_pct = 100 - slice_count * 2;
+        client.confirm_partial_delivery(&receiver, &shipment_id, &final_hash, &remaining_pct);
+
+        // Log stays bounded at MAX_STATUS_HASHES_PER_SHIPMENT.
+        let history = client.get_status_hash_history(&shipment_id);
+        assert_eq!(history.len(), MAX_STATUS_HASHES_PER_SHIPMENT);
+
+        // History remains sorted oldest-first by seq.
+        for i in 1..history.len() {
+            assert!(history.get(i - 1).unwrap().seq < history.get(i).unwrap().seq);
+        }
+
+        // Earlier transit and checkpoint entries were NOT pushed out by the partial slices.
+        assert!(client.verify_data_hash(
+            &shipment_id,
+            &ShipmentStatus::InTransit,
+            &0,
+            &transit_hash
+        ));
+        assert!(client.verify_data_hash(
+            &shipment_id,
+            &ShipmentStatus::AtCheckpoint,
+            &0,
+            &checkpoint_hash
+        ));
+        // Final Delivered entry is present and verifiable.
+        assert!(client.verify_data_hash(&shipment_id, &ShipmentStatus::Delivered, &0, &final_hash));
+
+        // The oldest partial slice was evicted from the bounded status-hash log...
+        assert_eq!(
+            client.try_get_status_hash(&shipment_id, &ShipmentStatus::PartiallyDelivered, &0),
+            Err(Ok(NavinError::StatusHashNotFound))
+        );
+        // ...while the newest partial slice is still readable by its visit index...
+        let last_partial_idx = slice_count - 1;
+        let last_partial_hash = visit_hash(&env, (last_partial_idx as u8).wrapping_add(10));
+        assert!(client.verify_data_hash(
+            &shipment_id,
+            &ShipmentStatus::PartiallyDelivered,
+            &last_partial_idx,
+            &last_partial_hash
+        ));
+        // ...and even the evicted slice remains verifiable via the dedicated partial proof log.
+        assert!(client.verify_partial_delivery_proof(&shipment_id, &0, &visit_hash(&env, 10)));
     }
 }

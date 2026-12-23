@@ -186,9 +186,21 @@ So:
 | Key | Tier |
 |-----|------|
 | `DeliveryProofKey::PartialLog(u64)` | Persistent |
+| `DeliveryProofKey::PartialPercent(u64)` | Persistent |
 
 Append-only log of every `confirm_partial_delivery` hash for a shipment,
-bounded by `MAX_PARTIAL_DELIVERY_PROOFS`.
+bounded by `MAX_PARTIAL_DELIVERY_PROOFS`, plus the cumulative percentage
+confirmed via partial-delivery slices (`PartialPercent`).
+
+## `GeofenceKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `GeofenceKey::GeofenceEventCount(u64)` | Persistent |
+
+Per-shipment count of emitted geofence events, bounded by
+`MAX_GEOFENCE_EVENTS_PER_SHIPMENT`. Extended with shipment TTL and purged when
+the shipment is archived.
 
 ## `SettlementProofKey` (private, `contracts/shipment/src/lib.rs`)
 
@@ -197,6 +209,16 @@ bounded by `MAX_PARTIAL_DELIVERY_PROOFS`.
 | `SettlementProofKey::Minted(u64)` | Persistent |
 
 Marks that the settlement proof NFT for a shipment has been minted.
+
+## `ProposalKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `ProposalKey::ProposalCancelled(u64)` | Persistent |
+| `ProposalKey::CancelApprovals(u64)` | Persistent |
+
+Tracks proposal cancellation state and multi-sig cancel votes outside
+`Proposal` so proposals stored before an upgrade continue to decode cleanly.
 
 ## Storage Key Wrapper Helpers
 

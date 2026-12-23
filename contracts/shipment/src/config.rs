@@ -64,6 +64,16 @@ pub struct ContractConfig {
     /// Default: 0 seconds (no grace period).
     pub deadline_grace_seconds: u64,
 
+    /// Lead time (in seconds) before a shipment's deadline when
+    /// `check_deadline_warning` may emit a `DeadlineApproaching` notice.
+    /// A warning fires once when `now < deadline` and
+    /// `now + deadline_warning_seconds >= deadline`.
+    ///
+    /// This is independent of `deadline_grace_seconds`, which controls how long
+    /// after the deadline `check_deadline` may expire the shipment.
+    /// Default: 86,400 seconds (24 hours).
+    pub deadline_warning_seconds: u64,
+
     /// Duration (in seconds) for which an action hash is held in temporary
     /// storage to reject duplicate external triggers.
     /// Default: 300 seconds (5 minutes).
@@ -149,6 +159,7 @@ impl Default for ContractConfig {
             multisig_max_admins: 10,             // 10 admins
             proposal_expiry_seconds: 604_800,    // 7 days
             deadline_grace_seconds: 0,           // no grace period
+            deadline_warning_seconds: 86_400,    // 24-hour warning window
             idempotency_window_seconds: 300,     // 5 minutes
             auto_dispute_breach: false,          // disabled by default
             max_milestones_per_shipment: 255,    // 255 milestones
@@ -351,6 +362,11 @@ pub fn validate_config(config: &ContractConfig) -> Result<(), &'static str> {
         return Err("deadline_grace_seconds must be <= 604,800 (7 days)");
     }
 
+    // Validate deadline warning window (must be enabled; min 1 minute, max 7 days)
+    if config.deadline_warning_seconds < 60 || config.deadline_warning_seconds > 604_800 {
+        return Err("deadline_warning_seconds must be >= 60 and <= 604,800 (7 days)");
+    }
+
     // Validate idempotency window (30 seconds minimum, 1 day maximum)
     if config.idempotency_window_seconds < 30 || config.idempotency_window_seconds > 86_400 {
         return Err("idempotency_window_seconds must be >= 30 and <= 86,400");
@@ -389,18 +405,19 @@ pub fn validate_config(config: &ContractConfig) -> Result<(), &'static str> {
 /// 8. multisig_max_admins (u32, 4 bytes, big-endian)
 /// 9. proposal_expiry_seconds (u64, 8 bytes, big-endian)
 /// 10. deadline_grace_seconds (u64, 8 bytes, big-endian)
-/// 11. idempotency_window_seconds (u64, 8 bytes, big-endian)
-/// 12. auto_dispute_breach (bool, 1 byte: 1 = true, 0 = false)
-/// 13. max_milestones_per_shipment (u32, 4 bytes, big-endian)
-/// 14. max_notes_per_shipment (u32, 4 bytes, big-endian)
-/// 15. max_evidence_per_dispute (u32, 4 bytes, big-endian)
-/// 16. max_breaches_per_shipment (u32, 4 bytes, big-endian)
-/// 17. creation_quota_max (u32, 4 bytes, big-endian)
-/// 18. creation_quota_window_seconds (u64, 8 bytes, big-endian)
-/// 19. auto_mint_nft (bool, 1 byte: 1 = true, 0 = false)
-/// 20. settlement_nft_contract_id (presence byte + SHA-256 of address XDR, 33 bytes)
+/// 11. deadline_warning_seconds (u64, 8 bytes, big-endian)
+/// 12. idempotency_window_seconds (u64, 8 bytes, big-endian)
+/// 13. auto_dispute_breach (bool, 1 byte: 1 = true, 0 = false)
+/// 14. max_milestones_per_shipment (u32, 4 bytes, big-endian)
+/// 15. max_notes_per_shipment (u32, 4 bytes, big-endian)
+/// 16. max_evidence_per_dispute (u32, 4 bytes, big-endian)
+/// 17. max_breaches_per_shipment (u32, 4 bytes, big-endian)
+/// 18. creation_quota_max (u32, 4 bytes, big-endian)
+/// 19. creation_quota_window_seconds (u64, 8 bytes, big-endian)
+/// 20. auto_mint_nft (bool, 1 byte: 1 = true, 0 = false)
+/// 21. settlement_nft_contract_id (presence byte + SHA-256 of address XDR, 33 bytes)
 ///
-/// Total: 123 bytes serialized, hashed to a 32-byte SHA-256 digest.
+/// Total: 131 bytes serialized, hashed to a 32-byte SHA-256 digest.
 ///
 /// Every field is serialized exactly once, in `ContractConfig` declaration
 /// order, so adding a field without extending the buffer here is caught by
@@ -411,7 +428,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     // `debug_assert` catches any drift between the two at test time instead
     // of panicking inside a contract call at runtime.
     //
-    // Layout (123 bytes):
+    // Layout (131 bytes):
     //   u32 shipment_ttl_threshold        4
     //   u32 shipment_ttl_extension        4
     //   u64 min_status_update_interval    8
@@ -422,6 +439,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     //   u32 multisig_max_admins           4
     //   u64 proposal_expiry_seconds       8
     //   u64 deadline_grace_seconds        8
+    //   u64 deadline_warning_seconds      8
     //   u64 idempotency_window_seconds    8
     //   bool auto_dispute_breach          1
     //   u32 max_milestones_per_shipment   4
@@ -432,7 +450,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     //   u64 creation_quota_window_seconds 8
     //   bool auto_mint_nft                1
     //   Option<Address> settlement_nft_contract_id 33
-    let mut bytes: [u8; 123] = [0; 123];
+    let mut bytes: [u8; 131] = [0; 131];
     let mut offset = 0;
 
     macro_rules! put_u32 {
@@ -464,6 +482,7 @@ pub fn compute_config_checksum(config: &ContractConfig, env: &Env) -> BytesN<32>
     put_u32!(config.multisig_max_admins);
     put_u64!(config.proposal_expiry_seconds);
     put_u64!(config.deadline_grace_seconds);
+    put_u64!(config.deadline_warning_seconds);
     put_u64!(config.idempotency_window_seconds);
     put_bool!(config.auto_dispute_breach);
     put_u32!(config.max_milestones_per_shipment);
@@ -988,6 +1007,7 @@ mod tests {
             multisig_max_admins: 8,
             proposal_expiry_seconds: 864_000,
             deadline_grace_seconds: 43_200,
+            deadline_warning_seconds: 86_400,
             idempotency_window_seconds: 300,
             auto_dispute_breach: false,
             max_milestones_per_shipment: 100,
@@ -1079,6 +1099,7 @@ mod tests {
             multisig_max_admins: 2,
             proposal_expiry_seconds: 3_600,
             deadline_grace_seconds: 0,
+            deadline_warning_seconds: 60,
             idempotency_window_seconds: 0,
             auto_dispute_breach: false,
             max_milestones_per_shipment: 1,
@@ -1102,6 +1123,7 @@ mod tests {
             multisig_max_admins: 50,
             proposal_expiry_seconds: 2_592_000,
             deadline_grace_seconds: 604_800,
+            deadline_warning_seconds: 604_800,
             idempotency_window_seconds: 86_400,
             auto_dispute_breach: true,
             max_milestones_per_shipment: 1000,
