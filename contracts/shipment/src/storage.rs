@@ -2753,6 +2753,9 @@ pub fn purge_archived_shipment_state(env: &Env, shipment_id: u64) {
         env.storage()
             .persistent()
             .remove(&DisputeKey::Evidence(shipment_id, i));
+        env.storage()
+            .persistent()
+            .remove(&DisputeKey::EvidenceRecord(shipment_id, i));
     }
     env.storage()
         .persistent()
@@ -3118,13 +3121,52 @@ pub fn append_evidence(
             .extend_ttl(&seen_key, threshold, extend_to);
     }
 
-    // Store the evidence hash at the next index.
+    // Store the evidence record (hash, submitter, timestamp) at the next index.
     let index = total_count;
+    let record = EvidenceRecord {
+        hash: evidence_hash.clone(),
+        submitter: Some(submitter.clone()),
+        timestamp: env.ledger().timestamp(),
+    };
+    let record_key = DisputeKey::EvidenceRecord(shipment_id, index);
+    env.storage().persistent().set(&record_key, &record);
     env.storage()
         .persistent()
-        .set(&DisputeKey::Evidence(shipment_id, index), evidence_hash);
+        .extend_ttl(&record_key, threshold, extend_to);
 
     index
+}
+
+/// Read a single evidence record by index.
+///
+/// Records written by [`append_evidence`] carry the submitter and ledger
+/// timestamp. Entries written before records were introduced are stored as a
+/// bare hash under `DisputeKey::Evidence`; they are returned with
+/// `submitter: None` and `timestamp: 0`.
+///
+/// # Arguments
+/// * `env` - The execution environment.
+/// * `shipment_id` - The ID of the shipment.
+/// * `index` - Zero-based index of the evidence entry.
+///
+/// # Returns
+/// * `Option<EvidenceRecord>` - The record, or `None` if the index was never written.
+pub fn get_evidence_record(env: &Env, shipment_id: u64, index: u32) -> Option<EvidenceRecord> {
+    if let Some(record) = env
+        .storage()
+        .persistent()
+        .get(&DisputeKey::EvidenceRecord(shipment_id, index))
+    {
+        return Some(record);
+    }
+    env.storage()
+        .persistent()
+        .get::<_, BytesN<32>>(&DisputeKey::Evidence(shipment_id, index))
+        .map(|hash| EvidenceRecord {
+            hash,
+            submitter: None,
+            timestamp: 0,
+        })
 }
 
 /// Read a single evidence hash by index.
@@ -3137,7 +3179,5 @@ pub fn append_evidence(
 /// # Returns
 /// * `Option<BytesN<32>>` - The hash, or `None` if the index was never written.
 pub fn get_evidence(env: &Env, shipment_id: u64, index: u32) -> Option<BytesN<32>> {
-    env.storage()
-        .persistent()
-        .get(&DisputeKey::Evidence(shipment_id, index))
+    get_evidence_record(env, shipment_id, index).map(|record| record.hash)
 }

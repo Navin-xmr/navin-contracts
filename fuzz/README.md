@@ -26,9 +26,20 @@ random inputs; only `fuzz/fuzz_targets/` holds real cargo-fuzz targets.
 ## Targets
 
 - `escrow_arithmetic` — fuzzes the checked-math helpers behind escrow
-  accounting (`fuzz_api::add_i128`, `sub_i128`, `sub_escrow`,
-  `mul_div_i128`), asserting they never panic and only return an error when
-  native checked arithmetic would also fail.
+  accounting with three `i128` inputs `a`, `b`, `c` (48 little-endian
+  bytes), asserting that none of them panic and that each returns `Ok(v)`
+  exactly when the native reference below is `Some(v)`, and an error
+  exactly when it is `None`:
+  - `add_i128(a, b)` matches `a.checked_add(b)`;
+  - `sub_i128(a, b)` matches `a.checked_sub(b)`;
+  - `sub_escrow(a, b)` matches `a.checked_sub(b)` filtered to non-negative
+    values (a negative escrow balance is an error);
+  - `mul_div_i128(a, b, c)` matches `a.checked_mul(b)` followed by
+    `checked_div(c)`, so a zero divisor, an overflowing product and a
+    product of `i128::MIN` divided by `-1` all return `ArithmeticError`.
+
+  A seed input for the `i128::MIN / -1` case lives in
+  `fuzz/corpus/escrow_arithmetic/`.
 - `rbac_authorization` — fuzzes the public RBAC surface
   (`add_company`, `add_carrier`, `revoke_role`, `get_role`) with an
   attacker-controlled action sequence, asserting a non-admin caller can

@@ -626,6 +626,18 @@ pub(crate) fn settle_escrow(
     apply_settlement_status(env, shipment, next_status)
 }
 
+/// Compute `value * multiplier / divisor` with checked arithmetic.
+///
+/// Returns `NavinError::ArithmeticError` exactly when
+/// `value.checked_mul(multiplier)` followed by `checked_div(divisor)` would
+/// return `None`, which covers:
+/// - a zero `divisor`;
+/// - a product that overflows `i128`;
+/// - a product of `i128::MIN` divided by `-1`, whose true quotient
+///   (`i128::MAX + 1`) is not representable. A plain `/` would panic here,
+///   so this case is rejected as an arithmetic error instead.
+///
+/// The quotient truncates toward zero.
 pub(crate) fn checked_mul_div_i128(
     value: i128,
     multiplier: i128,
@@ -637,7 +649,9 @@ pub(crate) fn checked_mul_div_i128(
     let product = value
         .checked_mul(multiplier)
         .ok_or(NavinError::ArithmeticError)?;
-    Ok(product / divisor)
+    product
+        .checked_div(divisor)
+        .ok_or(NavinError::ArithmeticError)
 }
 
 /// Fuzzing-only entry points into the escrow checked-arithmetic helpers.
@@ -2366,8 +2380,10 @@ impl NavinShipment {
     /// Follows the contract's hash-and-emit model: the evidence document is
     /// held off-chain and only its SHA-256 hash is recorded, giving each
     /// submission a tamper-evident on-chain timestamp without storing the
-    /// payload. Entries are append-only and capped per shipment by
-    /// `ContractConfig::max_evidence_per_dispute`.
+    /// payload. Each entry is stored as an `EvidenceRecord` holding the hash,
+    /// the submitting party and the ledger timestamp, readable through
+    /// `get_dispute_evidence_records`. Entries are append-only and capped per
+    /// shipment by `ContractConfig::max_evidence_per_dispute`.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -2446,7 +2462,14 @@ impl NavinShipment {
 
         let index = storage::append_evidence(&env, shipment_id, &caller, &evidence_hash);
 
-        events::emit_evidence_added(&env, shipment_id, &caller, index, &evidence_hash);
+        events::emit_evidence_added(
+            &env,
+            shipment_id,
+            &caller,
+            index,
+            &evidence_hash,
+            env.ledger().timestamp(),
+        );
 
         Ok(index)
     }
@@ -2471,6 +2494,60 @@ impl NavinShipment {
     ) -> Result<BytesN<32>, NavinError> {
         require_initialized(&env)?;
         storage::get_evidence(&env, shipment_id, index).ok_or(NavinError::EvidenceNotFound)
+    }
+
+    /// Read a page of evidence records attached to a shipment's dispute, in
+    /// submission order.
+    ///
+    /// Each record carries the evidence hash, the party that submitted it and
+    /// the ledger timestamp of the submission. Entries stored before records
+    /// were introduced have `submitter: None` and `timestamp: 0`.
+    ///
+    /// `limit` is capped at the contract's batch query limit
+    /// (`MAX_BATCH_QUERY_SIZE`). Returns an empty list if the dispute has no
+    /// evidence or if `offset` is at or past the end.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - ID of the shipment.
+    /// * `offset` - Zero-based index of the first record to return.
+    /// * `limit` - Maximum number of records to return (capped at the batch query limit).
+    ///
+    /// # Returns
+    /// * `Result<Vec<EvidenceRecord>, NavinError>` - Evidence records in
+    ///   submission (index) order.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    ///
+    /// # Examples
+    /// ```rust
+    /// // let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);
+    /// ```
+    pub fn get_dispute_evidence_records(
+        env: Env,
+        shipment_id: u64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<EvidenceRecord>, NavinError> {
+        require_initialized(&env)?;
+
+        let total = storage::get_evidence_count(&env, shipment_id);
+        let capped_limit = limit.min(effective_batch_query_limit(&env));
+
+        let mut records = Vec::new(&env);
+        if offset >= total || capped_limit == 0 {
+            return Ok(records);
+        }
+
+        let end = offset.saturating_add(capped_limit).min(total);
+        for index in offset..end {
+            if let Some(record) = storage::get_evidence_record(&env, shipment_id, index) {
+                records.push_back(record);
+            }
+        }
+
+        Ok(records)
     }
 
     /// Count the evidence entries attached to a shipment's dispute.
@@ -5083,6 +5160,8 @@ impl NavinShipment {
     /// Only the Company (sender) or Admin can cancel.
     /// Shipment must not be Delivered or Disputed.
     /// If escrow exists, triggers automatic refund to the Company.
+    /// Emits `shipment_cancelled` and a `StatusChanged` notification (carrying
+    /// `reason_hash`) to the receiver and the carrier, with or without escrow.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -5155,6 +5234,22 @@ impl NavinShipment {
         }
 
         events::emit_shipment_cancelled(&env, shipment_id, &caller, &reason_hash);
+        // Notify the parties who were not necessarily the canceller: the
+        // receiver awaiting the goods and the carrier who may be en route.
+        events::emit_notification(
+            &env,
+            &shipment.receiver,
+            NotificationType::StatusChanged,
+            shipment_id,
+            &reason_hash,
+        );
+        events::emit_notification(
+            &env,
+            &shipment.carrier,
+            NotificationType::StatusChanged,
+            shipment_id,
+            &reason_hash,
+        );
 
         Ok(())
     }
@@ -5170,6 +5265,9 @@ impl NavinShipment {
     /// - If escrow is held, the full remaining balance is refunded to the company
     ///   via the token contract before the shipment is marked Cancelled.
     /// - If no escrow is held, the shipment is cancelled with no token transfer.
+    ///
+    /// Emits `shipment_cancelled`, `force_cancelled`, and a `StatusChanged`
+    /// notification (carrying `reason_hash`) to the sender, receiver and carrier.
     ///
     /// Only the single admin or a multi-sig admin (via `propose_action` /
     /// `approve_action`) may call this function directly. Regular companies and
@@ -5246,6 +5344,30 @@ impl NavinShipment {
 
         // Emit the dedicated force-cancel event — distinct from shipment_cancelled.
         events::emit_force_cancelled(&env, shipment_id, &admin, &reason_hash, escrow_amount);
+
+        // The admin acted on behalf of the platform, so every party —
+        // including the sender — is notified of the cancellation.
+        events::emit_notification(
+            &env,
+            &shipment.sender,
+            NotificationType::StatusChanged,
+            shipment_id,
+            &reason_hash,
+        );
+        events::emit_notification(
+            &env,
+            &shipment.receiver,
+            NotificationType::StatusChanged,
+            shipment_id,
+            &reason_hash,
+        );
+        events::emit_notification(
+            &env,
+            &shipment.carrier,
+            NotificationType::StatusChanged,
+            shipment_id,
+            &reason_hash,
+        );
 
         let _ = old_status;
         Ok(())

@@ -174,6 +174,32 @@ pub enum DisputeKey {
     Evidence(u64, u32),
     /// Per-party duplicate marker — (shipment_id, submitter, hash) -> bool.
     EvidenceSeen(u64, Address, BytesN<32>),
+    /// A full evidence record (hash, submitter, timestamp) —
+    /// (shipment_id, zero-based index). Entries written before records were
+    /// introduced live under `Evidence` as a bare hash instead.
+    EvidenceRecord(u64, u32),
+}
+
+/// One piece of dispute evidence: the off-chain document's hash, who
+/// submitted it, and when.
+///
+/// Entries written before submitter tracking was added were stored as a bare
+/// hash; they read back with `submitter` set to `None` and `timestamp` set to
+/// `0`, since that information was never recorded.
+///
+/// # Examples
+/// ```rust
+/// // let records = client.get_dispute_evidence_records(&shipment_id, &0, &10);
+/// ```
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvidenceRecord {
+    /// SHA-256 hash of the off-chain evidence document.
+    pub hash: BytesN<32>,
+    /// Party that submitted the evidence, or `None` for a legacy entry.
+    pub submitter: Option<Address>,
+    /// Ledger timestamp (Unix seconds) at submission, or `0` for a legacy entry.
+    pub timestamp: u64,
 }
 
 /// Storage keys for settlement bookkeeping that do not fit in [`DataKey`].
