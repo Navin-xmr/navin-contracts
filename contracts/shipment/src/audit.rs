@@ -15,7 +15,6 @@
 //! - Time-windowed audit log cleanup
 //! - Query functions for audit history
 //! - Event emission for all logged operations
-//! - Before/after state tracking
 
 use crate::{errors::NavinError, types::*};
 use soroban_sdk::{contracttype, Address, Env};

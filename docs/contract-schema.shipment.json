@@ -4786,6 +4786,15 @@
           "doc": "Timestamp of the event",
           "name": "timestamp",
           "type": "u64"
+        },
+        {
+          "doc": "Role involved in the action, when the entry records a role change",
+          "name": "role",
+          "type": {
+            "udt": {
+              "name": "Role"
+            }
+          }
         }
       ]
     }

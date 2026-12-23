@@ -383,11 +383,11 @@ Emitted when a carrier reports a transit checkpoint. The full milestone payload 
 **Emitted by:** `record_milestone`, `handoff_shipment`
 **Caller role:** Carrier
 
-| #   | Field         | Soroban Type     | Description                                                     |
-| --- | ------------- | ---------------- | --------------------------------------------------------------- |
-| 1   | `shipment_id` | `u64`            | Shipment this milestone belongs to                              |
-| 2   | `status`      | `ShipmentStatus` | Always `InTransit`                                              |
-| 3   | `data_hash`   | `BytesN<32>`     | SHA-256 hash of the full off-chain milestone payload            |
+| #   | Field         | Soroban Type     | Description                                                   |
+| --- | ------------- | ---------------- | ------------------------------------------------------------- |
+| 1   | `shipment_id` | `u64`            | Shipment this milestone belongs to                            |
+| 2   | `status`      | `ShipmentStatus` | Current shipment status at the time of the milestone |
+| 3   | `data_hash`   | `BytesN<32>`     | SHA-256 hash of the full off-chain milestone payload          |
 | 4   | `timestamp`   | `u64`            | Ledger timestamp (Unix seconds) when the milestone was recorded |
 | 5   | `reporter`    | `Address`        | Carrier address that recorded the milestone                     |
 | 6   | `checkpoint`  | `Symbol`         | Human-readable checkpoint name (e.g. `"warehouse"`, `"port"`)   |
@@ -1030,7 +1030,14 @@ Emitted when the contract is upgraded to a new WASM hash.
 
 **Co-emitted events:** `migration_reported` (details the data-layer migration).
 
----
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `shipment_id` | `u64` | Shipment whose ETA changed |
+| 2 | `status` | `ShipmentStatus` | Current shipment status at the time of the update |
+| 3 | `data_hash` | `BytesN<32>` | Hash of the off-chain ETA data |
+| 4 | `timestamp` | `u64` | Ledger timestamp of the update |
+| 5 | `actor` | `Address` | Carrier updating the ETA |
+| 6 | `new_eta` | `u64` | New estimated arrival timestamp |
 
 ### `migration_reported`
 
@@ -1191,10 +1198,14 @@ Emitted alongside `proposal_digest` when a multisig proposal is created. Unlike 
 
 | # | Field | Soroban Type | Description |
 |---|---|---|---|
-| 1 | `proposal_id` | `u64` | Proposal identifier |
-| 2 | `proposer` | `Address` | Admin who created the proposal |
-| 3 | `action` | `AdminAction` | The proposed action |
-| 4 | `expires_at` | `u64` | Ledger timestamp after which the proposal can no longer be approved or executed |
+| 1 | `admin` | `Address` | Admin that changed the circuit breaker configuration |
+| 2 | `config_type` | `Symbol` | Always `"circuit_breaker"` |
+| 3 | `failure_threshold` | `u32` | Failures before opening the breaker |
+| 4 | `recovery_timeout` | `u64` | Recovery timeout in seconds |
+| 5 | `half_open_max_requests` | `u32` | Requests allowed while half-open |
+| 6 | `schema_version` | `u32` | Event schema version (`2`) |
+| 7 | `event_counter` | `u32` | Monotonic global event counter |
+| 8 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 **Backend action:** Index pending proposals so signers can be notified without needing to reverse a digest.
 
@@ -1202,8 +1213,22 @@ Emitted alongside `proposal_digest` when a multisig proposal is created. Unlike 
 
 Emitted when contract configuration changes (e.g., creation quota, shipment limits).
 
-**Topic:** `"config_updated"`
-**Emitted by:** `update_config`, `set_circuit_breaker_config`
+### `circuit_breaker_opened`
+
+**Topic tuple:** `(Symbol("circuit_breaker_opened"),)`
+**Emitted by:** `trip_circuit_breaker` (via `manual_trip`)
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `failure_count` | `u32` | Current consecutive failure count |
+| 2 | `timestamp` | `u64` | Ledger timestamp when the breaker was opened |
+| 3 | `admin` | `Address` | Admin that opened the breaker |
+
+**Backend action:** Mark the shipment settlement path as halted until reset.
+
+---
+
+### `role_revoked`
 
 | #   | Field       | Soroban Type     | Description                               |
 | --- | ----------- | ---------------- | ----------------------------------------- |
@@ -1229,7 +1254,996 @@ Emitted when the creation quota (rate limit) is updated.
 | 3   | `timestamp` | `u64`        | Ledger timestamp (Unix seconds) at update |
 | 4   | `admin`     | `Address`    | Admin that set the quota                  |
 
-**Backend action:** Update rate limit engine; notify users if quota is tightened.
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `company` | `Address` | Company adding a carrier |
+| 2 | `carrier` | `Address` | Carrier added to the whitelist |
+| 3 | `schema_version` | `u32` | Event schema version (`2`) |
+| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
+### `rm_wl`
+
+**Topic tuple:** `(Symbol("rm_wl"),)`
+**Emitted by:** `remove_carrier_from_whitelist`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `company` | `Address` | Company removing a carrier |
+| 2 | `carrier` | `Address` | Carrier removed from the whitelist |
+| 3 | `schema_version` | `u32` | Event schema version (`2`) |
+| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
+### `audit_role_assigned`
+
+**Topic tuple:** `(Symbol("audit_role_assigned"),)`
+**Emitted by:** `add_company`, `add_carrier`, `add_guardian`, `add_operator`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the assignment |
+| 3 | `target` | `Address` | Address that received the role |
+| 4 | `role` | `Role` | Role that was assigned |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the assignment |
+
+### `audit_role_revoked`
+
+**Topic tuple:** `(Symbol("audit_role_revoked"),)`
+**Emitted by:** `revoke_role`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the revocation |
+| 3 | `target` | `Address` | Address that lost the role |
+| 4 | `role` | `Role` | Role that was revoked |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the revocation |
+
+### `audit_role_suspended`
+
+**Topic tuple:** `(Symbol("audit_role_suspended"),)`
+**Emitted by:** `suspend_role`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the suspension |
+| 3 | `target` | `Address` | Address whose role was suspended |
+| 4 | `role` | `Role` | Role that was suspended |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the suspension |
+
+### `audit_role_reactivated`
+
+**Topic tuple:** `(Symbol("audit_role_reactivated"),)`
+**Emitted by:** `reactivate_role`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Audit entry ID |
+| 2 | `actor` | `Address` | Admin that performed the reactivation |
+| 3 | `target` | `Address` | Address whose role was reactivated |
+| 4 | `role` | `Role` | Role that was reactivated |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the reactivation |
+
+### `audit_admin_transferred`
+
+**Topic tuple:** `(Symbol("audit_admin_transferred"),)`
+**Emitted by:** `accept_admin_transfer`
+
+### `audit_carrier_whitelisted`
+
+**Topic tuple:** `(Symbol("audit_carrier_whitelisted"),)`
+**Emitted by:** `add_carrier_to_whitelist`
+
+### `audit_carrier_unwhitelisted`
+
+**Topic tuple:** `(Symbol("audit_carrier_unwhitelisted"),)`
+**Emitted by:** `remove_carrier_from_whitelist`
+
+### `audit_company_suspended`
+
+**Topic tuple:** `(Symbol("audit_company_suspended"),)`
+**Emitted by:** `suspend_company`
+
+### `audit_company_reactivated`
+
+**Topic tuple:** `(Symbol("audit_company_reactivated"),)`
+**Emitted by:** `reactivate_company`
+
+### `audit_carrier_suspended`
+
+**Topic tuple:** `(Symbol("audit_carrier_suspended"),)`
+**Emitted by:** `suspend_carrier`
+
+### `audit_carrier_reactivated`
+
+**Topic tuple:** `(Symbol("audit_carrier_reactivated"),)`
+**Emitted by:** `reactivate_carrier`
+
+All eleven audit topics below use the same payload order: `entry_id: u64`,
+`actor: Address`, `target: Address`, `timestamp: u64`. The topic name identifies the
+audit action; there is no separate action field in the payload.
+
+The common payload tuple is `(entry_id, actor, target, timestamp)`.
+
+### `ms_init`
+
+**Topic tuple:** `(Symbol("ms_init"),)`
+**Emitted by:** `init_multisig`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `admin_count` | `u32` | Number of configured multisig admins |
+| 2 | `threshold` | `u32` | Approvals required to execute a proposal |
+| 3 | `schema_version` | `u32` | Event schema version (`2`) |
+| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
+### `approve` (multisig)
+
+The shipment contract's multisig approval topic is also named `approve`; it is distinct
+from the token contract's allowance-approval event below.
+
+**Topic tuple:** `(Symbol("approve"),)`
+**Emitted by:** `approve_action`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `proposal_id` | `u64` | Proposal receiving approval |
+| 2 | `approver` | `Address` | Admin approving the proposal |
+| 3 | `approval_count` | `u32` | Current number of approvals |
+| 4 | `schema_version` | `u32` | Event schema version (`2`) |
+| 5 | `event_counter` | `u32` | Monotonic global event counter |
+| 6 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
+### `executed`
+
+**Topic tuple:** `(Symbol("executed"),)`
+**Emitted by:** `execute_proposal`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `proposal_id` | `u64` | Executed proposal |
+| 2 | `action` | `AdminAction` | Executed multisig action |
+| 3 | `schema_version` | `u32` | Event schema version (`2`) |
+| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
+
+---
+
+## Lifecycle Sequence Diagram
+
+### Happy Path (Shipment Created → Delivered)
+
+```mermaid
+sequenceDiagram
+    actor Company
+    actor Carrier
+    actor Receiver
+    participant Contract
+    participant Horizon as Stellar Horizon
+    participant Backend as Express Indexer
+
+    Company->>Contract: create_shipment(receiver, carrier, data_hash, milestones, deadline)
+    Contract-->>Horizon: emit shipment_created(shipment_id, sender, receiver, data_hash)
+    Contract-->>Horizon: emit notification(receiver, ShipmentCreated, shipment_id, data_hash)
+    Contract-->>Horizon: emit notification(carrier, ShipmentCreated, shipment_id, data_hash)
+    Horizon-->>Backend: index shipment_created → create DB record
+    Horizon-->>Backend: index notification → dispatch alerts
+
+    Company->>Contract: deposit_escrow(shipment_id, amount)
+    Contract-->>Horizon: emit escrow_deposited(shipment_id, from, amount)
+    Horizon-->>Backend: index escrow_deposited → update escrow ledger
+
+    Carrier->>Contract: update_status(shipment_id, InTransit, data_hash)
+    Contract-->>Horizon: emit status_updated(shipment_id, Created, InTransit, data_hash)
+    Contract-->>Horizon: emit notification(sender, StatusChanged, ...)
+    Contract-->>Horizon: emit notification(receiver, StatusChanged, ...)
+    Horizon-->>Backend: index status_updated → update shipment record
+
+    Carrier->>Contract: record_milestone(shipment_id, "warehouse", data_hash)
+    Contract-->>Horizon: emit milestone_recorded(shipment_id, "warehouse", data_hash, carrier)
+    Horizon-->>Backend: index milestone_recorded → store milestone + verify hash
+
+    Carrier->>Contract: update_status(shipment_id, AtCheckpoint, data_hash)
+    Contract-->>Horizon: emit status_updated(shipment_id, InTransit, AtCheckpoint, data_hash)
+    Horizon-->>Backend: index status_updated
+
+    Carrier->>Contract: update_status(shipment_id, InTransit, data_hash)
+    Contract-->>Horizon: emit status_updated(shipment_id, AtCheckpoint, InTransit, data_hash)
+    Horizon-->>Backend: index status_updated
+
+    Carrier->>Contract: update_status(shipment_id, Delivered, data_hash)
+    Contract-->>Horizon: emit status_updated(shipment_id, InTransit, Delivered, data_hash)
+    Horizon-->>Backend: index status_updated
+
+    Receiver->>Contract: confirm_delivery(shipment_id, proof_hash)
+    Contract-->>Horizon: emit delivery_success(carrier, shipment_id, delivery_time)
+    Contract-->>Horizon: emit escrow_released(shipment_id, carrier, amount)
+    Contract-->>Horizon: emit notification(sender, DeliveryConfirmed, ...)
+    Contract-->>Horizon: emit notification(receiver, DeliveryConfirmed, ...)
+    Horizon-->>Backend: index delivery_success → update carrier reputation
+    Horizon-->>Backend: index escrow_released → finalize payment
+```
+
+---
+
+### Dispute Path
+
+```mermaid
+sequenceDiagram
+    actor Company
+    actor Admin
+    participant Contract
+    participant Horizon as Stellar Horizon
+    participant Backend as Express Indexer
+
+    Company->>Contract: raise_dispute(shipment_id, reason_hash)
+    Contract-->>Horizon: emit dispute_raised(shipment_id, raised_by, reason_hash)
+    Contract-->>Horizon: emit notification(sender, DisputeRaised, ...)
+    Contract-->>Horizon: emit notification(receiver, DisputeRaised, ...)
+    Contract-->>Horizon: emit notification(carrier, DisputeRaised, ...)
+    Horizon-->>Backend: index dispute_raised → open dispute case, alert admin
+
+    Admin->>Contract: resolve_dispute(shipment_id, RefundToCompany)
+    Contract-->>Horizon: emit escrow_refunded(shipment_id, company, amount)
+    Contract-->>Horizon: emit carrier_dispute_loss(carrier, shipment_id)
+    Contract-->>Horizon: emit notification(sender, DisputeResolved, ...)
+    Contract-->>Horizon: emit notification(receiver, DisputeResolved, ...)
+    Contract-->>Horizon: emit notification(carrier, DisputeResolved, ...)
+    Horizon-->>Backend: index escrow_refunded → refund company
+    Horizon-->>Backend: index carrier_dispute_loss → penalise carrier reputation
+```
+
+---
+
+### Condition Breach Path
+
+```mermaid
+sequenceDiagram
+    actor Carrier
+    participant Contract
+    participant Horizon as Stellar Horizon
+    participant Backend as Express Indexer
+
+    Carrier->>Contract: report_condition_breach(shipment_id, TemperatureHigh, data_hash)
+    Contract-->>Horizon: emit condition_breach(shipment_id, carrier, TemperatureHigh, data_hash)
+    Contract-->>Horizon: emit carrier_breach(carrier, shipment_id, TemperatureHigh)
+    Horizon-->>Backend: index condition_breach → record breach, trigger company alert
+    Horizon-->>Backend: index carrier_breach → increment carrier breach counter
+```
+
+---
+
+### Carrier Handoff Path
+
+```mermaid
+sequenceDiagram
+    actor CarrierA
+    participant Contract
+    participant Horizon as Stellar Horizon
+    participant Backend as Express Indexer
+
+    CarrierA->>Contract: carrier_handoff(shipment_id, new_carrier, handoff_hash)
+    Contract-->>Horizon: emit carrier_handoff(shipment_id, from_carrier, to_carrier, handoff_hash)
+    Contract-->>Horizon: emit milestone_recorded(shipment_id, "handoff", handoff_hash, from_carrier)
+    Horizon-->>Backend: index carrier_handoff → update carrier assignment
+    Horizon-->>Backend: index milestone_recorded → add handoff point to timeline
+```
+
+---
+
+### Expiry Path
+
+```mermaid
+sequenceDiagram
+    actor Anyone
+    participant Contract
+    participant Horizon as Stellar Horizon
+    participant Backend as Express Indexer
+
+    Anyone->>Contract: expire_shipment(shipment_id)
+    Note over Contract: Validates now > shipment.deadline
+    Contract-->>Horizon: emit shipment_expired(shipment_id)
+    Contract-->>Horizon: emit escrow_refunded(shipment_id, company, amount)
+    Horizon-->>Backend: index shipment_expired → mark cancelled
+    Horizon-->>Backend: index escrow_refunded → refund company
+```
+
+---
+
+## TypeScript Type Definitions
+
+These types describe the decoded event payloads as they appear after parsing Stellar Horizon's event stream for this contract.
+
+```typescript
+// ─── Soroban Primitive Aliases ────────────────────────────────────────────────
+
+/** Stellar account or contract address (G… or C… prefixed) */
+type StellarAddress = string;
+
+/** u64 encoded as a decimal string to avoid JS integer overflow */
+type U64 = string;
+
+/** i128 encoded as a bigint */
+type I128 = bigint;
+
+/** 32-byte SHA-256 hash, hex-encoded (64 characters) */
+type Hash32 = string;
+
+// ─── Enum Types ───────────────────────────────────────────────────────────────
+
+type ShipmentStatus =
+  | "Created"
+  | "InTransit"
+  | "AtCheckpoint"
+  | "Delivered"
+  | "Disputed"
+  | "Cancelled";
+
+type BreachType =
+  | "TemperatureHigh"
+  | "TemperatureLow"
+  | "HumidityHigh"
+  | "Impact"
+  | "TamperDetected";
+
+type Severity = "Low" | "Medium" | "High" | "Critical";
+
+type NotificationType =
+  | "ShipmentCreated"
+  | "StatusChanged"
+  | "DeliveryConfirmed"
+  | "EscrowReleased"
+  | "DisputeRaised"
+  | "DisputeResolved"
+  | "DeadlineApproaching";
+
+type Role = "Company" | "Carrier" | "Guardian" | "Operator" | "Unassigned";
+
+type RoleChangeAction = "Assigned" | "Revoked" | "Suspended" | "Reactivated";
+
+type DisputeResolution = "ReleaseToCarrier" | "RefundToCompany" | "PartialRefund";
+
+type EscrowFreezeReason =
+  | "DisputeRaised"
+  | "CarrierSuspended"
+  | "CompanySuspended"
+  | "ContractPaused"
+  | "CircuitBreakerOpen";
+
+type GeofenceEvent = "ZoneEntry" | "ZoneExit" | "RouteDeviation";
+
+type AdminAction =
+  | { Upgrade: Hash32 }
+  | { TransferAdmin: StellarAddress }
+  | { ForceRelease: [U64, Hash32] }
+  | { ForceRefund: [U64, Hash32] };
+
+interface ContractConfig {
+  shipmentTtlThreshold: number;
+  shipmentTtlExtension: number;
+  minStatusUpdateInterval: U64;
+  batchOperationLimit: number;
+  maxMetadataEntries: number;
+  defaultShipmentLimit: number;
+  multisigMinAdmins: number;
+  multisigMaxAdmins: number;
+  proposalExpirySeconds: U64;
+  deadlineGraceSeconds: U64;
+  idempotencyWindowSeconds: U64;
+  autoDisputeBreach: boolean;
+  maxMilestonesPerShipment: number;
+  maxNotesPerShipment: number;
+  maxEvidencePerDispute: number;
+  maxBreachesPerShipment: number;
+  creationQuotaMax: number;
+  creationQuotaWindowSeconds: U64;
+  autoMintNft: boolean;
+}
+
+// ─── Shipment Lifecycle Event Payloads ───────────────────────────────────────
+//
+// Lifecycle and escrow events share the prefix
+// (shipment_id, status, data_hash, timestamp, actor) and carry no
+// schema_version / event_counter / idempotency_key suffix.
+
+interface ShipmentCreatedEvent {
+  topic: "shipment_created";
+  shipmentId: U64;
+  status: "Created";
+  dataHash: Hash32;
+  timestamp: U64; // Unix timestamp in seconds
+  actor: StellarAddress; // company (sender)
+}
+
+interface StatusUpdatedEvent {
+  topic: "status_updated";
+  shipmentId: U64;
+  status: ShipmentStatus; // new status; the previous one is not emitted
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+}
+
+interface MilestoneRecordedEvent {
+  topic: "milestone_recorded";
+  shipmentId: U64;
+  status: "InTransit";
+  dataHash: Hash32;
+  timestamp: U64;
+  reporter: StellarAddress;
+  checkpoint: string; // Soroban Symbol — e.g. "warehouse", "port", "handoff"
+}
+
+interface DeliverySuccessEvent {
+  topic: "delivery_success";
+  shipmentId: U64;
+  status: "Delivered";
+  dataHash: Hash32; // always 32 zero bytes
+  deliveryTime: U64; // Unix timestamp in seconds
+  carrier: StellarAddress;
+}
+
+interface ShipmentCancelledEvent {
+  topic: "shipment_cancelled";
+  shipmentId: U64;
+  status: "Cancelled";
+  reasonHash: Hash32;
+  timestamp: U64;
+  caller: StellarAddress;
+}
+
+interface ShipmentExpiredEvent {
+  topic: "shipment_expired";
+  shipmentId: U64;
+  status: "Cancelled";
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress; // the shipment contract's own address
+}
+
+// ─── Escrow Event Payloads ────────────────────────────────────────────────────
+
+interface EscrowDepositedEvent {
+  topic: "escrow_deposited";
+  shipmentId: U64;
+  status: "Created";
+  dataHash: Hash32;
+  timestamp: U64;
+  from: StellarAddress;
+  amount: I128; // net escrow amount in stroops (excludes platform fee); divide by 1e7 for XLM
+}
+
+interface EscrowReleasedEvent {
+  topic: "escrow_released";
+  shipmentId: U64;
+  status: "Delivered";
+  dataHash: Hash32;
+  timestamp: U64;
+  to: StellarAddress;
+  amount: I128;
+}
+
+interface EscrowRefundedEvent {
+  topic: "escrow_refunded";
+  shipmentId: U64;
+  status: "Cancelled";
+  dataHash: Hash32;
+  timestamp: U64;
+  to: StellarAddress;
+  amount: I128;
+}
+
+// ─── Carrier Event Payloads ───────────────────────────────────────────────────
+
+interface CarrierHandoffEvent {
+  topic: "carrier_handoff";
+  shipmentId: U64;
+  fromCarrier: StellarAddress;
+  toCarrier: StellarAddress;
+  handoffHash: Hash32;
+}
+
+interface ConditionBreachEvent {
+  topic: "condition_breach";
+  shipmentId: U64;
+  carrier: StellarAddress;
+  breachType: BreachType;
+  severity: Severity;
+  dataHash: Hash32;
+}
+
+interface CarrierBreachEvent {
+  topic: "carrier_breach";
+  carrier: StellarAddress;
+  shipmentId: U64;
+  breachType: BreachType;
+  severity: Severity;
+}
+
+interface CarrierDisputeLossEvent {
+  topic: "carrier_dispute_loss";
+  carrier: StellarAddress;
+  shipmentId: U64;
+}
+
+// ─── Dispute Event Payloads ───────────────────────────────────────────────────
+
+interface DisputeRaisedEvent {
+  topic: "dispute_raised";
+  shipmentId: U64;
+  raisedBy: StellarAddress;
+  reasonHash: Hash32;
+}
+
+// ─── Admin Event Payloads ─────────────────────────────────────────────────────
+
+interface AdminProposedEvent {
+  topic: "admin_proposed";
+  currentAdmin: StellarAddress;
+  proposedAdmin: StellarAddress;
+}
+
+interface AdminTransferredEvent {
+  topic: "admin_transferred";
+  oldAdmin: StellarAddress;
+  newAdmin: StellarAddress;
+}
+
+interface ContractUpgradedEvent {
+  topic: "contract_upgraded";
+  admin: StellarAddress;
+  newWasmHash: Hash32;
+  version: number; // u32
+}
+
+interface ContractInitializedEvent {
+  topic: "init";
+  admin: StellarAddress;
+  tokenContract: StellarAddress;
+}
+
+interface ShipmentLimitUpdatedEvent {
+  topic: "set_limit";
+  admin: StellarAddress;
+  limit: number;
+}
+
+interface CompanyShipmentLimitUpdatedEvent {
+  topic: "set_cmp_limit";
+  admin: StellarAddress;
+  company: StellarAddress;
+  limit: number;
+}
+
+// ─── Notification Event Payload ───────────────────────────────────────────────
+
+interface NotificationEvent {
+  topic: "notification";
+  recipient: StellarAddress;
+  notificationType: NotificationType;
+  shipmentId: U64;
+  dataHash: Hash32;
+}
+
+// ─── Additional Shipment Event Payloads ──────────────────────────────────────
+
+interface MilestonePaymentReleasedEvent {
+  topic: "milestone_payment_released";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  milestone: string;
+  amount: I128;
+}
+
+interface PlatformFeeCollectedEvent {
+  topic: "platform_fee_collected";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  amount: I128;
+}
+
+interface EscrowFrozenEvent {
+  topic: "escrow_frozen";
+  shipmentId: U64;
+  reason: EscrowFreezeReason;
+  caller: StellarAddress;
+  timestamp: U64;
+}
+
+interface DisputeResolvedEvent {
+  topic: "dispute_resolved";
+  shipmentId: U64;
+  resolution: DisputeResolution;
+  reasonHash: Hash32;
+  admin: StellarAddress;
+}
+
+interface EvidenceAddedEvent {
+  topic: "evidence_added";
+  shipmentId: U64;
+  submittedBy: StellarAddress;
+  index: number;
+  evidenceHash: Hash32;
+}
+
+interface CarrierLateDeliveryEvent {
+  topic: "carrier_late_delivery";
+  carrier: StellarAddress;
+  shipmentId: U64;
+  deadline: U64;
+  actualDeliveryTime: U64;
+}
+
+interface CarrierOnTimeDeliveryEvent {
+  topic: "carrier_on_time_delivery";
+  carrier: StellarAddress;
+  shipmentId: U64;
+}
+
+interface CarrierHandoffCompletedEvent {
+  topic: "carrier_handoff_completed";
+  fromCarrier: StellarAddress;
+  toCarrier: StellarAddress;
+  shipmentId: U64;
+}
+
+interface CarrierMilestoneRateEvent {
+  topic: "carrier_milestone_rate";
+  carrier: StellarAddress;
+  shipmentId: U64;
+  milestonesHit: number;
+  totalMilestones: number;
+}
+
+interface CarrierSuspendedEvent {
+  topic: "carrier_suspended";
+  admin: StellarAddress;
+  carrier: StellarAddress;
+}
+
+interface CarrierReactivatedEvent {
+  topic: "carrier_reactivated";
+  admin: StellarAddress;
+  carrier: StellarAddress;
+}
+
+interface DeliveryConfirmedEvent {
+  topic: "delivery_confirmed";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+}
+
+interface GeofenceReportedEvent {
+  topic: "geofence_event";
+  shipmentId: U64;
+  zoneType: GeofenceEvent;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+}
+
+interface EtaUpdatedEvent {
+  topic: "eta_updated";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  newEta: U64;
+}
+
+interface MigrationReportedEvent {
+  topic: "migration_reported";
+  currentVersion: number;
+  targetVersion: number;
+  affectedShipments: U64;
+}
+
+interface ContractPausedEvent {
+  topic: "contract_paused";
+  admin: StellarAddress;
+  timestamp: U64;
+}
+
+interface ContractUnpausedEvent {
+  topic: "contract_unpaused";
+  admin: StellarAddress;
+  timestamp: U64;
+}
+
+interface ForceCancelledEvent {
+  topic: "force_cancelled";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  escrowRefunded: I128;
+}
+
+interface ForceReleasedEvent {
+  topic: "force_released";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  escrowReleased: I128;
+}
+
+interface ForceRefundedEvent {
+  topic: "force_refunded";
+  shipmentId: U64;
+  status: ShipmentStatus;
+  dataHash: Hash32;
+  timestamp: U64;
+  actor: StellarAddress;
+  escrowRefunded: I128;
+}
+
+interface FeeConfigUpdatedEvent {
+  topic: "fee_config_updated";
+  admin: StellarAddress;
+  feeBps: number;
+  treasury: StellarAddress;
+}
+
+interface ProposalDigestEvent {
+  topic: "proposal_digest";
+  proposalId: U64;
+  digest: Hash32;
+  computedAt: U64;
+}
+
+interface ContractConfigUpdatedEvent {
+  topic: "config_updated";
+  admin: StellarAddress;
+  newConfig: ContractConfig;
+}
+
+interface CircuitBreakerConfigUpdatedEvent {
+  topic: "config_updated";
+  configType: "circuit_breaker";
+  failureThreshold: number;
+  recoveryTimeout: U64;
+  halfOpenMaxRequests: number;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+interface QuotaSetEvent {
+  topic: "quota_set";
+  company: StellarAddress;
+  count: number;
+  windowStart: U64;
+}
+
+interface RoleRevokedEvent {
+  topic: "role_revoked";
+  admin: StellarAddress;
+  target: StellarAddress;
+  role: Role;
+}
+
+interface RoleChangedEvent {
+  topic: "role_changed";
+  action: RoleChangeAction;
+  admin: StellarAddress;
+  target: StellarAddress;
+  role: Role;
+  timestamp: U64;
+}
+
+interface WhitelistAddedEvent {
+  topic: "add_wl";
+  company: StellarAddress;
+  carrier: StellarAddress;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+interface WhitelistRemovedEvent {
+  topic: "rm_wl";
+  company: StellarAddress;
+  carrier: StellarAddress;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+interface AuditEvent {
+  entryId: U64;
+  actor: StellarAddress;
+  target: StellarAddress;
+  timestamp: U64;
+}
+
+interface AuditRoleAssignedEvent extends AuditEvent {
+  topic: "audit_role_assigned";
+}
+
+interface AuditRoleRevokedEvent extends AuditEvent {
+  topic: "audit_role_revoked";
+}
+
+interface AuditRoleSuspendedEvent extends AuditEvent {
+  topic: "audit_role_suspended";
+}
+
+interface AuditRoleReactivatedEvent extends AuditEvent {
+  topic: "audit_role_reactivated";
+}
+
+interface AuditAdminTransferredEvent extends AuditEvent {
+  topic: "audit_admin_transferred";
+}
+
+interface AuditCarrierWhitelistedEvent extends AuditEvent {
+  topic: "audit_carrier_whitelisted";
+}
+
+interface AuditCarrierUnwhitelistedEvent extends AuditEvent {
+  topic: "audit_carrier_unwhitelisted";
+}
+
+interface AuditCompanySuspendedEvent extends AuditEvent {
+  topic: "audit_company_suspended";
+}
+
+interface AuditCompanyReactivatedEvent extends AuditEvent {
+  topic: "audit_company_reactivated";
+}
+
+interface AuditCarrierSuspendedEvent extends AuditEvent {
+  topic: "audit_carrier_suspended";
+}
+
+interface AuditCarrierReactivatedEvent extends AuditEvent {
+  topic: "audit_carrier_reactivated";
+}
+
+interface MultisigInitializedEvent {
+  topic: "ms_init";
+  adminCount: number;
+  threshold: number;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+interface MultisigApprovalEvent {
+  topic: "approve";
+  proposalId: U64;
+  approver: StellarAddress;
+  approvalCount: number;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+interface ProposalExecutedEvent {
+  topic: "executed";
+  proposalId: U64;
+  action: AdminAction;
+  schemaVersion: number;
+  eventCounter: number;
+  idempotencyKey: Hash32;
+}
+
+// ─── Union of All Events ──────────────────────────────────────────────────────
+
+type NavinContractEvent =
+  | ShipmentCreatedEvent
+  | StatusUpdatedEvent
+  | MilestoneRecordedEvent
+  | DeliverySuccessEvent
+  | ShipmentCancelledEvent
+  | ShipmentExpiredEvent
+  | EscrowDepositedEvent
+  | EscrowReleasedEvent
+  | EscrowRefundedEvent
+  | CarrierHandoffEvent
+  | ConditionBreachEvent
+  | CarrierBreachEvent
+  | CarrierDisputeLossEvent
+  | DisputeRaisedEvent
+  | AdminProposedEvent
+  | AdminTransferredEvent
+  | ContractUpgradedEvent
+  | ContractInitializedEvent
+  | ShipmentLimitUpdatedEvent
+  | CompanyShipmentLimitUpdatedEvent
+  | NotificationEvent
+  | MilestonePaymentReleasedEvent
+  | PlatformFeeCollectedEvent
+  | EscrowFrozenEvent
+  | DisputeResolvedEvent
+  | EvidenceAddedEvent
+  | CarrierLateDeliveryEvent
+  | CarrierOnTimeDeliveryEvent
+  | CarrierHandoffCompletedEvent
+  | CarrierMilestoneRateEvent
+  | CarrierSuspendedEvent
+  | CarrierReactivatedEvent
+  | DeliveryConfirmedEvent
+  | GeofenceReportedEvent
+  | EtaUpdatedEvent
+  | MigrationReportedEvent
+  | ContractPausedEvent
+  | ContractUnpausedEvent
+  | ForceCancelledEvent
+  | ForceReleasedEvent
+  | ForceRefundedEvent
+  | FeeConfigUpdatedEvent
+  | ProposalDigestEvent
+  | ContractConfigUpdatedEvent
+  | CircuitBreakerConfigUpdatedEvent
+  | QuotaSetEvent
+  | RoleRevokedEvent
+  | RoleChangedEvent
+  | WhitelistAddedEvent
+  | WhitelistRemovedEvent
+  | AuditRoleAssignedEvent
+  | AuditRoleRevokedEvent
+  | AuditRoleSuspendedEvent
+  | AuditRoleReactivatedEvent
+  | AuditAdminTransferredEvent
+  | AuditCarrierWhitelistedEvent
+  | AuditCarrierUnwhitelistedEvent
+  | AuditCompanySuspendedEvent
+  | AuditCompanyReactivatedEvent
+  | AuditCarrierSuspendedEvent
+  | AuditCarrierReactivatedEvent
+  | MultisigInitializedEvent
+  | MultisigApprovalEvent
+  | ProposalExecutedEvent;
+
+// ─── Horizon Stream Parser Helper ─────────────────────────────────────────────
+
+/**
+ * Parses a raw Horizon contract event into a typed NavinContractEvent.
+ * The `topic[0]` symbol is used as the discriminator.
+ *
+ * @example
+ * const stream = await server.getEvents({ contractId });
+ * for (const raw of stream.records) {
+ *   const event = parseNavinEvent(raw);
+ *   if (event.topic === "shipment_created") {
+ *     console.log("New shipment:", event.shipmentId);
+ *   }
+ * }
+ */
+function parseNavinEvent(raw: {
+  topic: unknown[];
+  value: unknown;
+}): NavinContractEvent {
+  const topic = (raw.topic[0] as { symbol: string }).symbol;
+  // Map raw XDR/JSON value fields to the typed interface based on topic.
+  // Implementation depends on your Soroban SDK version and XDR decoding library.
+  throw new Error(`parseNavinEvent: implement decoding for topic "${topic}"`);
+}
+```
+
+---
+
+# Token Contract — Event Schema Reference
+
+The token contract (`navin-token`) emits events for all transfer, supply, and administrative operations. This section documents each event type.
 
 ---
 

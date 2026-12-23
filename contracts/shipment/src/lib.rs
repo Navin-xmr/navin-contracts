@@ -163,6 +163,8 @@ mod test_batch_queries;
 #[cfg(test)]
 mod test_circuit_breaker_reset;
 #[cfg(test)]
+mod test_issues_1401_1400_1399_1398;
+#[cfg(test)]
 mod test_consistency;
 #[cfg(test)]
 mod test_counter_overflow;
