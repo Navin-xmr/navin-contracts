@@ -1294,4 +1294,42 @@ mod tests {
             Ok(5)
         );
     }
+
+    #[test]
+    fn set_creation_quota_rejects_window_bounds_and_max() {
+        let (_env, client, admin, _company, _carrier, _token) = setup();
+
+        let r = client.try_set_creation_quota(&admin, &5, &59);
+        assert_eq!(r, Err(Ok(NavinError::InvalidConfig)));
+
+        assert!(client.try_set_creation_quota(&admin, &5, &60).is_ok());
+        let cfg = client.get_contract_config();
+        assert_eq!(cfg.creation_quota_window_seconds, 60);
+
+        assert!(client.try_set_creation_quota(&admin, &5, &86_400).is_ok());
+        let cfg = client.get_contract_config();
+        assert_eq!(cfg.creation_quota_window_seconds, 86_400);
+
+        let r = client.try_set_creation_quota(&admin, &5, &86_401);
+        assert_eq!(r, Err(Ok(NavinError::InvalidConfig)));
+
+        let r = client.try_set_creation_quota(&admin, &10_001, &3600);
+        assert_eq!(r, Err(Ok(NavinError::InvalidConfig)));
+    }
+
+    #[test]
+    fn disabling_quota_preserves_valid_window_for_future_config_updates() {
+        let (_env, client, admin, _company, _carrier, _token) = setup();
+
+        client.set_creation_quota(&admin, &5, &3600);
+        client.set_creation_quota(&admin, &0, &0);
+
+        let cfg = client.get_contract_config();
+        assert_eq!(cfg.creation_quota_max, 0);
+        assert_eq!(cfg.creation_quota_window_seconds, 3600);
+
+        let mut new_cfg = cfg.clone();
+        new_cfg.max_milestones_per_shipment = cfg.max_milestones_per_shipment + 1;
+        assert!(client.try_update_config(&admin, &new_cfg).is_ok());
+    }
 }

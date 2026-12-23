@@ -204,7 +204,9 @@ fn test_burn_emits_event() {
 }
 
 #[test]
-fn test_burn_by_admin_emits_event_with_admin_as_caller() {
+fn test_burn_by_admin_emits_event_with_owner() {
+    // The burn event must carry the token *owner*, not the caller.  An
+    // indexer that sees an admin burn needs to know whose balance decreased.
     let (env, admin, client) = setup();
     let owner = crate::test_utils::account_address(&env, 0);
     client.mint(&owner, &9);
@@ -218,7 +220,7 @@ fn test_burn_by_admin_emits_event_with_admin_as_caller() {
             (
                 client.address.clone(),
                 topics(&env, event_topics::BURN),
-                (9_u64, admin, TIMESTAMP).into_val(&env),
+                (9_u64, owner, TIMESTAMP).into_val(&env),
             ),
         ]
     );

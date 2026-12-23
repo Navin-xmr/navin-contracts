@@ -4,7 +4,11 @@ fuzz/target
 
 # Test outputs
 test_snapshots/
-fuzz/corpus
+fuzz/corpus/*
+# Checked-in seed inputs (everything else in the corpus is generated).
+!fuzz/corpus/escrow_arithmetic/
+fuzz/corpus/escrow_arithmetic/*
+!fuzz/corpus/escrow_arithmetic/seed_*
 fuzz/artifacts
 *.log
 test_output.txt

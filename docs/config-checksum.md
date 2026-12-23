@@ -22,8 +22,19 @@ All config fields are serialized in a fixed, declaration-order sequence to ensur
 | 8 | `multisig_max_admins` | u32 | 4 bytes | big-endian |
 | 9 | `proposal_expiry_seconds` | u64 | 8 bytes | big-endian |
 | 10 | `deadline_grace_seconds` | u64 | 8 bytes | big-endian |
+| 11 | `deadline_warning_seconds` | u64 | 8 bytes | big-endian |
+| 12 | `idempotency_window_seconds` | u64 | 8 bytes | big-endian |
+| 13 | `auto_dispute_breach` | bool | 1 byte | 1 = true, 0 = false |
+| 14 | `max_milestones_per_shipment` | u32 | 4 bytes | big-endian |
+| 15 | `max_notes_per_shipment` | u32 | 4 bytes | big-endian |
+| 16 | `max_evidence_per_dispute` | u32 | 4 bytes | big-endian |
+| 17 | `max_breaches_per_shipment` | u32 | 4 bytes | big-endian |
+| 18 | `creation_quota_max` | u32 | 4 bytes | big-endian |
+| 19 | `creation_quota_window_seconds` | u64 | 8 bytes | big-endian |
+| 20 | `auto_mint_nft` | bool | 1 byte | 1 = true, 0 = false |
+| 21 | `settlement_nft_contract_id` | Option<Address> | 33 bytes | presence byte + SHA-256 of address XDR |
 
-**Total serialized size:** 52 bytes  
+**Total serialized size:** 131 bytes  
 **Hash algorithm:** SHA-256 (32-byte output)
 
 ### Key Properties

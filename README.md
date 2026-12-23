@@ -235,6 +235,15 @@ Security is paramount for Navin. If you discover a security vulnerability, pleas
 
 - [Telegram Group Chat](https://t.me/+3svwFsQME6k1YjI0)
 
+## Issues Resolved
+
+This release addresses the following issues:
+
+- #1401 — Report and comparison format compatibility
+- #1400 — PostgreSQL role bootstrap and least privilege documentation
+- #1399 — Stable artifact name in CI frontend job
+- #1398 — Deterministic repository link checking in CI
+
 ---
 
 **Built with ❤️ on Stellar**

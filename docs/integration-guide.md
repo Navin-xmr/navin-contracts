@@ -155,38 +155,34 @@ Create a configuration file for network settings:
 
 ```typescript
 // src/config/stellar.config.ts
-```
-
 export interface StellarConfig {
-networkPassphrase: string;
-rpcUrl: string;
-horizonUrl: string;
-contractId: string;
-sourceSecretKey: string;
+  networkPassphrase: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  contractId: string;
+  sourceSecretKey: string;
 }
 
 export const testnetConfig: StellarConfig = {
-networkPassphrase: 'Test SDF Network ; September 2015',
-rpcUrl: 'https://soroban-testnet.stellar.org:443',
-horizonUrl: 'https://horizon-testnet.stellar.org',
-contractId: process.env.SHIPMENT_CONTRACT_ID!,
-sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
+  networkPassphrase: "Test SDF Network ; September 2015",
+  rpcUrl: "https://soroban-testnet.stellar.org:443",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  contractId: process.env.SHIPMENT_CONTRACT_ID!,
+  sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
 };
 
 export const mainnetConfig: StellarConfig = {
-networkPassphrase: 'Public Global Stellar Network ; September 2015',
-rpcUrl: 'https://soroban-rpc.stellar.org:443',
-horizonUrl: 'https://horizon.stellar.org',
-contractId: process.env.SHIPMENT_CONTRACT_ID!,
-sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
+  networkPassphrase: "Public Global Stellar Network ; September 2015",
+  rpcUrl: "https://soroban-rpc.stellar.org:443",
+  horizonUrl: "https://horizon.stellar.org",
+  contractId: process.env.SHIPMENT_CONTRACT_ID!,
+  sourceSecretKey: process.env.STELLAR_SECRET_KEY!,
 };
 
 // Select config based on environment
-export const config = process.env.NODE_ENV === 'production'
-? mainnetConfig
-: testnetConfig;
-
-````
+export const config =
+  process.env.NODE_ENV === "production" ? mainnetConfig : testnetConfig;
+```
 
 ### Initialize Stellar SDK
 
@@ -204,8 +200,10 @@ import {
   xdr,
   scValToNative,
   nativeToScVal,
-} from '@stellar/stellar-sdk';
-import { config } from '../config/stellar.config';
+  FeeBumpTransaction,
+  Transaction,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class StellarService {
   private server: SorobanRpc.Server;
@@ -221,43 +219,151 @@ export class StellarService {
   async getAccount() {
     return await this.server.getAccount(this.sourceKeypair.publicKey());
   }
+
+  /**
+   * Submit a contract invocation: prepare, simulate, sign, send, and poll until terminal state.
+   * Returns the transaction result or throws on failure.
+   * This is the primary path for state-changing operations like create_shipment and update_status.
+   */
+  async submitContractInvocation(
+    tx: Transaction | FeeBumpTransaction,
+    maxPolls: number = 60,
+    pollIntervalMs: number = 1000,
+  ): Promise<SorobanRpc.GetTransactionResponse> {
+    // 1. Simulate the transaction to get resource fees and footprint
+    const sim = await this.server.simulateTransaction(tx);
+
+    if (SorobanRpc.Api.isSimulationError(sim)) {
+      throw new Error(`Simulation failed: ${sim.error}`);
+    }
+
+    if (SorobanRpc.Api.isSimulationSuccess(sim)) {
+      // 2. Build the prepared transaction with footprint and fees
+      const prepared = SorobanRpc.Api.assembleTransaction(tx, sim).build();
+
+      // 3. Sign the prepared transaction
+      prepared.sign(this.sourceKeypair);
+
+      // 4. Send the transaction
+      const response = await this.server.sendTransaction(prepared);
+
+      if (response.errorResultXdr) {
+        throw new Error(`Send failed: ${response.errorResultXdr}`);
+      }
+
+      // 5. Poll until the transaction reaches a terminal state (SUCCESS or FAILED)
+      for (let i = 0; i < maxPolls; i++) {
+        const result = await this.server.getTransaction(response.hash);
+
+        if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+          return result;
+        }
+
+        if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+          throw new Error(`Transaction failed: ${result.resultXdr}`);
+        }
+
+        // Status is NOT_FOUND or PENDING; wait and retry
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      }
+
+      throw new Error(
+        `Transaction did not reach terminal state after ${maxPolls} polls`,
+      );
+    }
+
+    throw new Error("Simulation returned unexpected result type");
+  }
+
+  /**
+   * Simulate a read-only contract call.
+   * Use this for queries like get_shipment, get_shipment_creator, etc.
+   * Returns the decoded result value.
+   */
+  async simulateReadOnly<T = any>(
+    tx: Transaction | FeeBumpTransaction,
+  ): Promise<T> {
+    const sim = await this.server.simulateTransaction(tx);
+
+    if (SorobanRpc.Api.isSimulationError(sim)) {
+      throw new Error(`Read simulation failed: ${sim.error}`);
+    }
+
+    if (SorobanRpc.Api.isSimulationSuccess(sim)) {
+      return scValToNative(sim.result!.retval) as T;
+    }
+
+    throw new Error("Read simulation returned unexpected result type");
+  }
 }
-````
+```
 
 ## Contract Invocation
+
+### Understanding ShipmentStatus Enum Encoding
+
+The `ShipmentStatus` is a Soroban contract type enum. When calling a function that expects a `ShipmentStatus`, you must encode it as a Soroban `ScVal` using the discriminant and variant name. For example, the `Created` variant is encoded as:
+
+```typescript
+// ShipmentStatus::Created is encoded as a discriminant-based symbol variant
+nativeToScVal({ tag: "Created" }, { type: "contractEnum" });
+
+// Or using the lower-level xdr approach:
+xdr.ScVal.scvTypeSymbol(xdr.ScSymbol.fromXDR("Created"));
+```
+
+The `stellar-sdk` provides helpers; use `nativeToScVal` with the appropriate type descriptor. For the most recent patterns, see the generated TypeScript bindings or the contract's Rust source.
+
+### Authorization Requirements
+
+When the transaction is signed by the backend's `sourceKeypair` but the contract expects the **sender** (for `create_shipment`) or **carrier** (for `update_status`, `record_milestone`) to authorize the call:
+
+- If the backend key **is** the sender/carrier: the signature is valid; proceed normally.
+- If the backend key **is different** from the sender/carrier: the sender/carrier must have authorized the backend key beforehand, typically via a Stellar `SignerKey` or through Soroban contract logic that trusts the backend. Without prior authorization, the contract rejects the call with error code 3 (`Unauthorized`).
+
+This design keeps control with the shipment participants while allowing backend automation for agreed-upon actions.
 
 ### Example 1: Create a Shipment
 
 ```typescript
 // src/services/shipment.service.ts
-```
-
-import { StellarService } from './stellar.service';
-import { createHash } from 'crypto';
+import { StellarService } from "./stellar.service";
+import { createHash } from "crypto";
+import {
+  Contract,
+  TransactionBuilder,
+  BASE_FEE,
+  Address,
+  nativeToScVal,
+  scValToNative,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class ShipmentService extends StellarService {
-
-/\*\*
-
-- Create a new shipment on-chain
-  \*/
+  /**
+   * Create a new shipment on-chain.
+   * - Hashes the off-chain data to ensure integrity
+   * - Encodes milestones as a vector of [checkpoint, percentage] pairs
+   * - Submits via the shared helper (prepare → simulate → sign → send → poll)
+   * - Caller must be the sender, or the sender must have authorized the backend key
+   */
   async createShipment(shipmentData: {
-  sender: string;
-  receiver: string;
-  carrier: string;
-  offChainData: any;
-  paymentMilestones: Array<{ checkpoint: string; percentage: number }>;
-  deadline: Date;
+    sender: string;
+    receiver: string;
+    carrier: string;
+    offChainData: any;
+    paymentMilestones: Array<{ checkpoint: string; percentage: number }>;
+    deadline: Date;
   }) {
-  try {
-  // 1. Hash the off-chain data
-  const dataHash = this.hashOffChainData(shipmentData.offChainData);
+    try {
+      // 1. Hash the off-chain data
+      const dataHash = this.hashOffChainData(shipmentData.offChainData);
 
       // 2. Prepare contract arguments
-      const milestones = shipmentData.paymentMilestones.map(m => [
-        m.checkpoint,
-        m.percentage
-      ]);
+      const milestones = shipmentData.paymentMilestones.map((m) => ({
+        checkpoint: m.checkpoint,
+        percentage: m.percentage,
+      }));
 
       // 3. Build transaction
       const account = await this.getAccount();
@@ -266,135 +372,136 @@ export class ShipmentService extends StellarService {
         networkPassphrase: config.networkPassphrase,
       })
         .addOperation(
-          this.contract.call(
-            'create_shipment',
+          new Contract(config.contractId).call(
+            "create_shipment",
             Address.fromString(shipmentData.sender),
             Address.fromString(shipmentData.receiver),
             Address.fromString(shipmentData.carrier),
-            nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' }),
-            nativeToScVal(milestones, { type: 'vec' }),
-            nativeToScVal(Math.floor(shipmentData.deadline.getTime() / 1000), { type: 'u64' })
-          )
+            nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+            nativeToScVal(milestones, { type: "vec" }),
+            nativeToScVal(Math.floor(shipmentData.deadline.getTime() / 1000), {
+              type: "u64",
+            }),
+          ),
         )
         .setTimeout(30)
         .build();
 
-      // 4. Sign and submit
-      transaction.sign(this.sourceKeypair);
-      const response = await this.server.sendTransaction(transaction);
+      // 4. Submit: prepare, simulate, sign, send, and poll
+      const result = await this.submitContractInvocation(transaction);
 
-      // 5. Wait for confirmation
-      if (response.status === 'PENDING') {
-        const result = await this.server.getTransaction(response.hash);
-        return {
-          success: true,
-          txHash: response.hash,
-          shipmentId: this.extractShipmentIdFromResult(result),
-          dataHash
-        };
-      }
+      // 5. Extract shipment ID from the result
+      const shipmentId = scValToNative(result.returnValue);
 
-      throw new Error(`Transaction failed: ${response.status}`);
-
-  } catch (error) {
-  console.error('Failed to create shipment:', error);
-  throw error;
-  }
+      return {
+        success: true,
+        txHash: result.hash,
+        shipmentId,
+        dataHash,
+      };
+    } catch (error) {
+      console.error("Failed to create shipment:", error);
+      throw error;
+    }
   }
 
-/\*\*
-
-- Update shipment status
-  \*/
+  /**
+   * Update shipment status.
+   * - Encodes newStatus as a Soroban contract enum variant
+   * - Caller must be the carrier, or the carrier must have authorized the backend key
+   */
   async updateShipmentStatus(
-  caller: string,
-  shipmentId: number,
-  newStatus: string,
-  offChainData: any
+    carrier: string,
+    shipmentId: number,
+    newStatus: string,
+    offChainData: any,
   ) {
-  const dataHash = this.hashOffChainData(offChainData);
+    const dataHash = this.hashOffChainData(offChainData);
 
-  const account = await this.getAccount();
-  const transaction = new TransactionBuilder(account, {
-  fee: BASE_FEE,
-  networkPassphrase: config.networkPassphrase,
-  })
-  .addOperation(
-  this.contract.call(
-  'update_status',
-  Address.fromString(caller),
-  nativeToScVal(shipmentId, { type: 'u64' }),
-  nativeToScVal(newStatus, { type: 'symbol' }),
-  nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' })
-  )
-  )
-  .setTimeout(30)
-  .build();
+    // Encode newStatus as a contract enum variant (e.g., { tag: 'InTransit' })
+    const statusScVal = nativeToScVal(
+      { tag: newStatus },
+      { type: "contractEnum" },
+    );
 
-  transaction.sign(this.sourceKeypair);
-  const response = await this.server.sendTransaction(transaction);
+    const account = await this.getAccount();
+    const transaction = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(
+        new Contract(config.contractId).call(
+          "update_status",
+          Address.fromString(carrier),
+          nativeToScVal(shipmentId, { type: "u64" }),
+          statusScVal,
+          nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+        ),
+      )
+      .setTimeout(30)
+      .build();
 
-  return {
-  success: response.status === 'SUCCESS',
-  txHash: response.hash,
-  dataHash
-  };
+    // Submit and poll
+    const result = await this.submitContractInvocation(transaction);
 
-}
+    return {
+      success: true,
+      txHash: result.hash,
+      dataHash,
+    };
+  }
 
-/\*\*
-
-- Record milestone for shipment
-  \*/
+  /**
+   * Record milestone for shipment.
+   * - Encodes checkpoint as a contract enum variant
+   */
   async recordMilestone(
-  carrier: string,
-  shipmentId: number,
-  checkpoint: string,
-  offChainData: any
+    carrier: string,
+    shipmentId: number,
+    checkpoint: string,
+    offChainData: any,
   ) {
-  const dataHash = this.hashOffChainData(offChainData);
+    const dataHash = this.hashOffChainData(offChainData);
 
-  const account = await this.getAccount();
-  const transaction = new TransactionBuilder(account, {
-  fee: BASE_FEE,
-  networkPassphrase: config.networkPassphrase,
-  })
-  .addOperation(
-  this.contract.call(
-  'record_milestone',
-  Address.fromString(carrier),
-  nativeToScVal(shipmentId, { type: 'u64' }),
-  nativeToScVal(checkpoint, { type: 'symbol' }),
-  nativeToScVal(Buffer.from(dataHash, 'hex'), { type: 'bytes' })
-  )
-  )
-  .setTimeout(30)
-  .build();
+    // Encode checkpoint as a contract enum variant (e.g., { tag: 'Pickup' })
+    const checkpointScVal = nativeToScVal(
+      { tag: checkpoint },
+      { type: "contractEnum" },
+    );
 
-  transaction.sign(this.sourceKeypair);
-  const response = await this.server.sendTransaction(transaction);
+    const account = await this.getAccount();
+    const transaction = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(
+        new Contract(config.contractId).call(
+          "record_milestone",
+          Address.fromString(carrier),
+          nativeToScVal(shipmentId, { type: "u64" }),
+          checkpointScVal,
+          nativeToScVal(Buffer.from(dataHash, "hex"), { type: "bytes" }),
+        ),
+      )
+      .setTimeout(30)
+      .build();
 
-  return {
-  success: response.status === 'SUCCESS',
-  txHash: response.hash,
-  dataHash
-  };
+    // Submit and poll
+    const result = await this.submitContractInvocation(transaction);
 
+    return {
+      success: true,
+      txHash: result.hash,
+      dataHash,
+    };
+  }
+
+  private hashOffChainData(data: any): string {
+    const jsonString = JSON.stringify(data, Object.keys(data).sort());
+    return createHash("sha256").update(jsonString).digest("hex");
+  }
 }
-
-private hashOffChainData(data: any): string {
-const jsonString = JSON.stringify(data, Object.keys(data).sort());
-return createHash('sha256').update(jsonString).digest('hex');
-}
-
-private extractShipmentIdFromResult(result: any): number {
-// Extract shipment ID from transaction result
-// Implementation depends on Stellar SDK response format
-return scValToNative(result.returnValue);
-}
-}
-
-````
+```
 
 ## Settlement Proof NFTs
 
@@ -423,7 +530,7 @@ version:
 
 ## Immutable Provenance Queries
 
-Use these read-only methods to render verification views without fetching the full shipment payload.
+Use these read-only methods to render verification views without fetching the full shipment payload. These use **simulation only**; they do not submit transactions.
 
 - `get_shipment_creator(shipment_id: u64) -> Address`: Returns the immutable creator (sender) address captured at shipment creation.
 - `get_shipment_receiver(shipment_id: u64) -> Address`: Returns the immutable receiver address captured at shipment creation.
@@ -453,49 +560,55 @@ import {
   BASE_FEE,
   Address,
   nativeToScVal,
-} from '@stellar/stellar-sdk';
-import { StellarService } from './stellar.service';
-import { config } from '../config/stellar.config';
+} from "@stellar/stellar-sdk";
+import { StellarService } from "./stellar.service";
+import { config } from "../config/stellar.config";
 
 export class ShipmentQueryService extends StellarService {
+  /**
+   * Query the creator of a shipment (read-only).
+   * Uses simulation; does not submit a transaction.
+   */
   async getShipmentCreator(shipmentId: number): Promise<string> {
-    const contract = new Contract(config.contractId);
     const account = await this.getAccount();
     const tx = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: config.networkPassphrase,
     })
       .addOperation(
-        contract.call(
-          'get_shipment_creator',
-          nativeToScVal(shipmentId, { type: 'u64' })
-        )
+        new Contract(config.contractId).call(
+          "get_shipment_creator",
+          nativeToScVal(shipmentId, { type: "u64" }),
+        ),
       )
       .setTimeout(30)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
-    return Address.fromScVal(sim.result!.retval).toString();
+    const result = await this.simulateReadOnly<string>(tx);
+    return result;
   }
 
+  /**
+   * Query the receiver of a shipment (read-only).
+   * Uses simulation; does not submit a transaction.
+   */
   async getShipmentReceiver(shipmentId: number): Promise<string> {
-    const contract = new Contract(config.contractId);
     const account = await this.getAccount();
     const tx = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: config.networkPassphrase,
     })
       .addOperation(
-        contract.call(
-          'get_shipment_receiver',
-          nativeToScVal(shipmentId, { type: 'u64' })
-        )
+        new Contract(config.contractId).call(
+          "get_shipment_receiver",
+          nativeToScVal(shipmentId, { type: "u64" }),
+        ),
       )
       .setTimeout(30)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
-    return Address.fromScVal(sim.result!.retval).toString();
+    const result = await this.simulateReadOnly<string>(tx);
+    return result;
   }
 }
 ```
@@ -506,8 +619,8 @@ export class ShipmentQueryService extends StellarService {
 
 ```typescript
 // src/services/event-listener.service.ts
-import { Server } from '@stellar/stellar-sdk/lib/horizon';
-import { config } from '../config/stellar.config';
+import { Server } from "@stellar/stellar-sdk/lib/horizon";
+import { config } from "../config/stellar.config";
 
 export class EventListenerService {
   private horizonServer: Server;
@@ -519,11 +632,14 @@ export class EventListenerService {
   /**
    * Listen for contract events for a specific shipment
    */
-  async listenForShipmentEvents(shipmentId: number, callback: (event: any) => void) {
+  async listenForShipmentEvents(
+    shipmentId: number,
+    callback: (event: any) => void,
+  ) {
     const eventStream = this.horizonServer
       .effects()
       .forAccount(config.contractId)
-      .cursor('now')
+      .cursor("now")
       .stream({
         onmessage: (effect) => {
           if (this.isShipmentEvent(effect, shipmentId)) {
@@ -531,8 +647,8 @@ export class EventListenerService {
           }
         },
         onerror: (error) => {
-          console.error('Event stream error:', error);
-        }
+          console.error("Event stream error:", error);
+        },
       });
 
     return eventStream;
@@ -545,10 +661,13 @@ export class EventListenerService {
     const eventStream = this.horizonServer
       .effects()
       .forAccount(config.contractId)
-      .cursor('now')
+      .cursor("now")
       .stream({
         onmessage: (effect) => {
-          if (effect.type === 'contract_credited' || effect.type === 'contract_debited') {
+          if (
+            effect.type === "contract_credited" ||
+            effect.type === "contract_debited"
+          ) {
             const event = this.parseContractEvent(effect);
             if (event) {
               callback(event);
@@ -556,8 +675,8 @@ export class EventListenerService {
           }
         },
         onerror: (error) => {
-          console.error('Event stream error:', error);
-        }
+          console.error("Event stream error:", error);
+        },
       });
 
     return eventStream;
@@ -580,15 +699,15 @@ export class EventListenerService {
         shipmentId: eventData.data?.[0],
         timestamp: effect.created_at,
         txHash: effect.transaction_hash,
-        ...eventData.data
+        ...eventData.data,
       };
     } catch (error) {
-      console.error('Failed to parse contract event:', error);
+      console.error("Failed to parse contract event:", error);
       return null;
     }
   }
 }
-````
+```
 
 ### Event Processing Service
 
@@ -720,6 +839,12 @@ export class EventProcessorService {
 import { StellarService } from "./stellar.service";
 import { ShipmentModel } from "../models/shipment.model";
 import { createHash } from "crypto";
+import {
+  TransactionBuilder,
+  BASE_FEE,
+  nativeToScVal,
+} from "@stellar/stellar-sdk";
+import { config } from "../config/stellar.config";
 
 export class VerificationService extends StellarService {
   /**
@@ -791,7 +916,7 @@ export class VerificationService extends StellarService {
         return { valid: false, issues };
       }
 
-      // 2. Get shipment from blockchain
+      // 2. Get shipment from blockchain (read-only via simulation)
       const onChainShipment = await this.getShipmentFromChain(shipmentId);
       if (!onChainShipment) {
         issues.push("Shipment not found on blockchain");
@@ -849,7 +974,7 @@ export class VerificationService extends StellarService {
         networkPassphrase: config.networkPassphrase,
       })
         .addOperation(
-          this.contract.call(
+          new Contract(config.contractId).call(
             "get_shipment",
             nativeToScVal(shipmentId, { type: "u64" }),
           ),
@@ -857,14 +982,7 @@ export class VerificationService extends StellarService {
         .setTimeout(30)
         .build();
 
-      transaction.sign(this.sourceKeypair);
-      const response = await this.server.sendTransaction(transaction);
-
-      if (response.status === "SUCCESS") {
-        return scValToNative(response.returnValue);
-      }
-
-      return null;
+      return await this.simulateReadOnly(transaction);
     } catch (error) {
       console.error("Failed to get shipment from chain:", error);
       return null;
@@ -900,10 +1018,12 @@ export class VerificationService extends StellarService {
 import { Router } from "express";
 import { ShipmentService } from "../services/shipment.service";
 import { VerificationService } from "../services/verification.service";
+import { ShipmentQueryService } from "../services/shipment-query.service";
 
 const router = Router();
 const shipmentService = new ShipmentService();
 const verificationService = new VerificationService();
+const queryService = new ShipmentQueryService();
 
 // Create shipment
 router.post("/shipments", async (req, res) => {
@@ -944,16 +1064,56 @@ router.post("/shipments", async (req, res) => {
 router.put("/shipments/:id/status", async (req, res) => {
   try {
     const { id } = req.params;
-    const { caller, newStatus, updateData } = req.body;
+    const { carrier, newStatus, updateData } = req.body;
 
     const result = await shipmentService.updateShipmentStatus(
-      caller,
+      carrier,
       parseInt(id),
       newStatus,
       updateData,
     );
 
     res.json(result);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
+// Record milestone
+router.post("/shipments/:id/milestone", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { carrier, checkpoint, milestoneData } = req.body;
+
+    const result = await shipmentService.recordMilestone(
+      carrier,
+      parseInt(id),
+      checkpoint,
+      milestoneData,
+    );
+
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
+// Get shipment creator (read-only)
+router.get("/shipments/:id/creator", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const creator = await queryService.getShipmentCreator(parseInt(id));
+
+    res.json({
+      success: true,
+      creator,
+    });
   } catch (error) {
     res.status(500).json({
       success: false,
@@ -1051,12 +1211,27 @@ MONGODB_URI=mongodb://localhost:27017/navin
 
 ## Best Practices
 
-1. **Error Handling**: Always wrap Stellar operations in try-catch blocks
-2. **Rate Limiting**: Implement rate limiting for contract calls to avoid hitting network limits
-3. **Data Validation**: Validate all input data before creating hashes or submitting transactions
-4. **Event Deduplication**: Handle duplicate events that may occur during network issues
-5. **Transaction Fees**: Monitor and adjust transaction fees based on network conditions
-6. **Security**: Never expose private keys in client-side code or logs
+1. **Always use the submit helper**: Never call `sendTransaction` without first simulating and polling for a terminal state. Use `submitContractInvocation` for all state-changing operations.
+
+2. **Simulate before sending**: The `submitContractInvocation` helper handles this automatically, but if building custom transactions, always call `simulateTransaction` first to get resource fees and footprints.
+
+3. **Poll until terminal**: After `sendTransaction`, poll `getTransaction` until you see status `SUCCESS` or `FAILED`. Never treat the initial `sendTransaction` response as final.
+
+4. **Use simulation for reads**: For read-only queries, use `simulateReadOnly` and the `ShipmentQueryService`. Do not submit read operations as transactions.
+
+5. **Encode enum variants correctly**: When passing contract enum types (ShipmentStatus, Address variants), use `nativeToScVal` with the `contractEnum` type descriptor or the generated TypeScript bindings.
+
+6. **Error Handling**: Always wrap Stellar operations in try-catch blocks.
+
+7. **Rate Limiting**: Implement rate limiting for contract calls to avoid hitting network limits.
+
+8. **Data Validation**: Validate all input data before creating hashes or submitting transactions.
+
+9. **Event Deduplication**: Handle duplicate events that may occur during network issues.
+
+10. **Transaction Fees**: Monitor and adjust transaction fees based on network conditions.
+
+11. **Security**: Never expose private keys in client-side code or logs.
 
 ## Error Code Mapping
 
@@ -1085,7 +1260,7 @@ Every contract invocation that fails returns a Soroban `ContractError` whose num
 
 ### Quick Reference Table
 
-This table contains all 76 error codes exposed by the shipment contract. Codes marked **(reserved)** are never returned; they are preserved to prevent client misinterpretation if the contract is updated. For the authoritative mapping with descriptions, see [`contracts/shipment/src/error_map.rs`](../contracts/shipment/src/error_map.rs).
+This table contains all 77 error codes exposed by the shipment contract. Codes marked **(reserved)** are never returned; they are preserved to prevent client misinterpretation if the contract is updated. For the authoritative mapping with descriptions, see [`contracts/shipment/src/error_map.rs`](../contracts/shipment/src/error_map.rs).
 
 | Code | Variant                        | Category      | Retry                 |
 | ---- | ------------------------------ | ------------- | --------------------- |
@@ -1168,6 +1343,7 @@ This table contains all 76 error codes exposed by the shipment contract. Codes m
 | 77   | `NftMintFailed`                | Transient     | RetryAfterDelay       |
 | 78   | `NftConfigurationFailed`       | InvalidState  | NoRetry               |
 | 79   | `SettlementNotFound`           | NotFound      | NoRetry               |
+| 80   | `ProposalCancelled`            | InvalidState  | NoRetry               |
 
 ### On-Chain Error Lookup
 

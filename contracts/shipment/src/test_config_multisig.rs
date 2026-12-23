@@ -134,6 +134,44 @@ fn test_get_platform_fee_config_reflects_set_platform_fee() {
 }
 
 #[test]
+fn test_set_platform_fee_rejects_own_contract_address_as_treasury() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let own_address = client.address.clone();
+    let result = client.try_set_platform_fee(&admin, &50_u32, &own_address);
+    assert_eq!(result, Err(Ok(NavinError::InvalidAddress)));
+    assert!(client.get_platform_fee_config().is_none());
+}
+
+#[test]
+fn test_set_platform_fee_rejects_token_contract_as_treasury() {
+    let (_env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let result = client.try_set_platform_fee(&admin, &50_u32, &token_contract);
+    assert_eq!(result, Err(Ok(NavinError::InvalidAddress)));
+    assert!(client.get_platform_fee_config().is_none());
+}
+
+#[test]
+fn test_set_platform_fee_accepts_normal_treasury_after_rejections() {
+    let (env, client, admin, token_contract) = setup_shipment_env();
+    client.initialize(&admin, &token_contract);
+
+    let own_address = client.address.clone();
+    let _ = client.try_set_platform_fee(&admin, &50_u32, &own_address);
+    let _ = client.try_set_platform_fee(&admin, &50_u32, &token_contract);
+
+    let treasury = Address::generate(&env);
+    client.set_platform_fee(&admin, &50_u32, &treasury);
+    let config = client
+        .get_platform_fee_config()
+        .expect("fee config should be set");
+    assert_eq!(config.treasury, treasury);
+}
+
+#[test]
 fn test_get_platform_fee_config_reflects_updated_value() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     let treasury1 = Address::generate(&env);
@@ -640,3 +678,65 @@ fn test_single_execution_succeeds_and_applies_action() {
 // ForceRelease proposal: single execution releases escrow correctly.
 // Verifies that the `ProposalAlreadyExecuted` guard works for non-Upgrade actions.
 // ForceRelease reason_hash validation and audit trail tests
+
+#[test]
+fn test_shipment_limit_routes_stay_in_sync_and_enforced() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let company = soroban_sdk::Address::generate(&env);
+    let receiver = soroban_sdk::Address::generate(&env);
+    let carrier = soroban_sdk::Address::generate(&env);
+    let hash = soroban_sdk::BytesN::from_array(&env, &[1u8; 32]);
+    let deadline = env.ledger().timestamp() + 86_400;
+
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    // Route 1: set_shipment_limit
+    client.set_shipment_limit(&admin, &1u32);
+    assert_eq!(client.get_shipment_limit(), 1);
+    assert_eq!(client.get_contract_config().default_shipment_limit, 1);
+
+    let _first = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &hash,
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    let second = client.try_create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &soroban_sdk::BytesN::from_array(&env, &[2u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    assert_eq!(second, Err(Ok(crate::NavinError::ShipmentLimitReached)));
+
+    // Route 2: update_config
+    let mut cfg = client.get_contract_config();
+    cfg.default_shipment_limit = 2;
+    client.update_config(&admin, &cfg);
+    assert_eq!(client.get_shipment_limit(), 2);
+    assert_eq!(client.get_contract_config().default_shipment_limit, 2);
+
+    let _second_ok = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &soroban_sdk::BytesN::from_array(&env, &[3u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    let third = client.try_create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &soroban_sdk::BytesN::from_array(&env, &[4u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+        &deadline,
+    );
+    assert_eq!(third, Err(Ok(crate::NavinError::ShipmentLimitReached)));
+}

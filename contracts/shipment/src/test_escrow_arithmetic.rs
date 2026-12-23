@@ -168,6 +168,27 @@ fn test_checked_mul_div_min_times_negative_one_overflows() {
 }
 
 #[test]
+fn test_checked_mul_div_min_product_divided_by_negative_one_errors() {
+    // The product i128::MIN is representable, but i128::MIN / -1 is not:
+    // the helper must return ArithmeticError rather than panic.
+    assert_eq!(
+        checked_mul_div_i128(i128::MIN, 1, -1),
+        Err(NavinError::ArithmeticError),
+        "i128::MIN / (-1) must return ArithmeticError"
+    );
+    assert_eq!(
+        checked_mul_div_i128(i128::MIN / 2, 2, -1),
+        Err(NavinError::ArithmeticError),
+        "a product of i128::MIN divided by -1 must return ArithmeticError"
+    );
+}
+
+#[test]
+fn test_checked_mul_div_min_product_divided_by_one_succeeds() {
+    assert_eq!(checked_mul_div_i128(i128::MIN, 1, 1), Ok(i128::MIN));
+}
+
+#[test]
 fn test_checked_mul_div_zero_numerator() {
     assert_eq!(checked_mul_div_i128(0, i128::MAX, 1), Ok(0));
 }

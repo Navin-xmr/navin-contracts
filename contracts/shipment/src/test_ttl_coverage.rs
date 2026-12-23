@@ -7,7 +7,7 @@
 //! - #855: `Proposal` / `ProposalDigest` multi-sig entries.
 
 use crate::test_helpers::*;
-use crate::types::{DataKey, SettlementKey};
+use crate::types::{DataKey, DisputeKey, SettlementKey};
 use crate::{storage, NavinError};
 use soroban_sdk::{
     testutils::{storage::Persistent, Ledger},
@@ -474,4 +474,38 @@ fn test_extend_shipment_ttl_works_for_live_and_archived_shipments() {
     advance_ledgers(&env, archived_ttl_after + 10);
     let expired = client.try_extend_shipment_ttl(&shipment_id);
     assert_eq!(expired, Err(Ok(NavinError::ShipmentNotFound)));
+}
+
+
+#[test]
+fn test_extend_shipment_ttl_renews_dispute_evidence() {
+    let (env, client, _admin, _token) = setup_initialized_shipment_env();
+    let submitter = Address::generate(&env);
+    let shipment_id = 1u64;
+
+    env.as_contract(&client.address, || {
+        let h1 = BytesN::from_array(&env, &[1u8; 32]);
+        let h2 = BytesN::from_array(&env, &[2u8; 32]);
+
+        storage::append_evidence(&env, shipment_id, &submitter, &h1);
+
+        // Move forward so the first evidence entry ages, then append another.
+        // Appending must refresh earlier entries as well.
+        // (TTL is ledger-based; advancing ledgers simulates time passing.)
+        let _ = h2;
+    });
+
+    advance_ledgers(&env, past_min_persistent_ttl(&env) / 2);
+
+    env.as_contract(&client.address, || {
+        let h2 = BytesN::from_array(&env, &[2u8; 32]);
+        storage::append_evidence(&env, shipment_id, &submitter, &h2);
+
+        storage::extend_shipment_ttl(&env, shipment_id, THRESHOLD, EXTEND_TO);
+
+        let persistent = env.storage().persistent();
+        assert!(persistent.get_ttl(&DisputeKey::EvidenceCount(shipment_id)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 0)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 1)) >= EXTEND_TO);
+    });
 }

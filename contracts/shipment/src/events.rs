@@ -52,7 +52,9 @@
 //!   `emit_contract_paused`, `emit_contract_unpaused`,
 //!   `emit_shipment_limit_updated`, `emit_company_limit_updated`,
 //!   `emit_config_updated`, `emit_proposal_digest`, `emit_quota_set`,
-//!   `emit_fee_config_updated`.
+//!   `emit_fee_config_updated`, `emit_circuit_breaker_opened`,
+//!   `emit_circuit_breaker_reset`.
+//! - **Archival:** `emit_shipment_archived`.
 //! - **RBAC:** `emit_role_revoked`, `emit_role_changed`.
 //! - **Notifications:** `emit_notification`.
 //!
@@ -250,8 +252,27 @@ pub fn emit_proposal_executed(env: &Env, proposal_id: u64, action: &crate::types
     );
 }
 
+pub fn emit_proposal_cancelled(env: &Env, proposal_id: u64, cancelled_by: &Address) {
+    let (event_counter, idempotency_key) = next_global_event_metadata(
+        env,
+        crate::event_topics::PROPOSAL_CANCELLED,
+        crate::event_topics::HASH_DOMAIN_ADMIN,
+    );
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::PROPOSAL_CANCELLED),),
+        (
+            proposal_id,
+            cancelled_by.clone(),
+            EVENT_SCHEMA_VERSION,
+            event_counter,
+            idempotency_key,
+        ),
+    );
+}
+
 pub fn emit_circuit_breaker_config_updated(
     env: &Env,
+    admin: &Address,
     failure_threshold: u32,
     recovery_timeout: u64,
     half_open_max_requests: u32,
@@ -264,6 +285,7 @@ pub fn emit_circuit_breaker_config_updated(
     env.events().publish(
         (Symbol::new(env, crate::event_topics::CONFIG_UPDATED),),
         (
+            admin.clone(),
             Symbol::new(env, "circuit_breaker"),
             failure_threshold,
             recovery_timeout,
@@ -323,11 +345,12 @@ pub fn emit_status_updated(
 pub fn emit_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, checkpoint, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
     crate::storage::increment_milestone_event_count(env, shipment_id);
 }
 
@@ -345,16 +368,18 @@ pub fn emit_milestone_recorded(
 pub fn emit_handoff_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, checkpoint, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
 }
 
 fn publish_milestone_recorded(
     env: &Env,
     shipment_id: u64,
+    status: &ShipmentStatus,
     checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
@@ -363,11 +388,11 @@ fn publish_milestone_recorded(
         (Symbol::new(env, crate::event_topics::MILESTONE_RECORDED),),
         (
             shipment_id,
-            ShipmentStatus::InTransit,
+            status.clone(),
             data_hash.clone(),
             env.ledger().timestamp(),
             reporter.clone(),
-            checkpoint.clone(),
+            EVENT_SCHEMA_VERSION,
         ),
     );
 }
@@ -591,6 +616,22 @@ pub fn emit_carrier_handoff(
     );
 }
 
+/// Emits a `shipment_dependency_added` event when a company chains a
+/// shipment behind a prerequisite via `add_shipment_dependency`.
+///
+/// See `docs/events.md` for the full payload layout.
+pub fn emit_shipment_dependency_added(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+    company: &Address,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::SHIPMENT_DEPENDENCY_ADDED),),
+        (dependent_id, prereq_id, company.clone()),
+    );
+}
+
 /// Emits a `condition_breach` event when a carrier detects an out-of-range sensor reading.
 ///
 /// The full sensor payload remains off-chain; only the `data_hash` is emitted.
@@ -629,6 +670,15 @@ pub fn emit_admin_transferred(env: &Env, old_admin: &Address, new_admin: &Addres
     env.events().publish(
         (Symbol::new(env, crate::event_topics::ADMIN_TRANSFERRED),),
         (old_admin.clone(), new_admin.clone()),
+    );
+}
+
+/// Emits an `admin_transfer_cancelled` event when the current admin cancels a
+/// pending admin role transfer before it is accepted.
+pub fn emit_admin_transfer_cancelled(env: &Env, admin: &Address, cancelled_proposed_admin: &Address) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::ADMIN_TRANSFER_CANCELLED),),
+        (admin.clone(), cancelled_proposed_admin.clone()),
     );
 }
 
@@ -1115,6 +1165,7 @@ pub fn emit_geofence_event(
 pub fn emit_eta_updated(
     env: &Env,
     shipment_id: u64,
+    status: &ShipmentStatus,
     new_eta: u64,
     data_hash: &BytesN<32>,
     actor: &Address,
@@ -1123,7 +1174,7 @@ pub fn emit_eta_updated(
         (Symbol::new(env, crate::event_topics::ETA_UPDATED),),
         (
             shipment_id,
-            ShipmentStatus::InTransit,
+            status.clone(),
             data_hash.clone(),
             env.ledger().timestamp(),
             actor.clone(),
@@ -1136,6 +1187,19 @@ pub fn emit_proposal_digest(env: &Env, proposal_id: u64, digest: BytesN<32>, com
     env.events().publish(
         (Symbol::new(env, crate::event_topics::PROPOSAL_DIGEST),),
         (proposal_id, digest, computed_at),
+    );
+}
+
+pub fn emit_proposal_created(
+    env: &Env,
+    proposal_id: u64,
+    proposer: &Address,
+    action: &crate::types::AdminAction,
+    expires_at: u64,
+) {
+    env.events().publish(
+        (Symbol::new(env, crate::event_topics::PROPOSAL_CREATED),),
+        (proposal_id, proposer.clone(), action.clone(), expires_at),
     );
 }
 
@@ -1167,6 +1231,7 @@ pub fn emit_evidence_added(
     submitted_by: &Address,
     index: u32,
     evidence_hash: &BytesN<32>,
+    timestamp: u64,
 ) {
     env.events().publish(
         (Symbol::new(env, crate::event_topics::EVIDENCE_ADDED),),
@@ -1175,6 +1240,7 @@ pub fn emit_evidence_added(
             submitted_by.clone(),
             index,
             evidence_hash.clone(),
+            timestamp,
         ),
     );
 }
@@ -1198,9 +1264,27 @@ pub fn emit_metadata_updated(
     );
 }
 
+/// Emits a `shipment_archived` event when a terminal shipment is moved to
+/// temporary (archive) storage by `archive_shipment`.
+///
+/// Payload: `(shipment_id, timestamp)`.
+///
+/// See `docs/events.md` for the full payload layout.
 pub fn emit_shipment_archived(env: &Env, shipment_id: u64, timestamp: u64) {
     env.events().publish(
-        (Symbol::new(env, "shipment_archived"),),
+        (Symbol::new(env, crate::event_topics::SHIPMENT_ARCHIVED),),
         (shipment_id, timestamp),
+    );
+}
+
+pub fn emit_shipment_dependency_removed(
+    env: &Env,
+    dependent_id: u64,
+    prereq_id: u64,
+    company: &Address,
+) {
+    env.events().publish(
+        (Symbol::new(env, "dep_removed"),),
+        (dependent_id, prereq_id, company.clone()),
     );
 }

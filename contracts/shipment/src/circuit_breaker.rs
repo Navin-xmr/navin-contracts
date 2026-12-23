@@ -138,12 +138,7 @@ impl CircuitBreakerPreset {
 /// shipment TTL threshold/extension, so RBAC- and transfer-path reads never
 /// hit an archived entry.
 fn extend_breaker_key_ttl(env: &Env, key: &DataKey) {
-    let cfg = crate::config::get_config(env);
-    env.storage().persistent().extend_ttl(
-        key,
-        cfg.shipment_ttl_threshold,
-        cfg.shipment_ttl_extension,
-    );
+    crate::audit::extend_audit_key_ttl(env, key);
 }
 
 /// Persist the admin-selected circuit breaker configuration.
@@ -174,6 +169,8 @@ pub struct CircuitBreakerTracker {
     pub failure_count: u32,
     /// Timestamp when breaker was opened
     pub opened_at: u64,
+    /// Admin who opened the breaker (recorded by `manual_trip`)
+    pub opened_by: Option<Address>,
     /// Number of requests in HalfOpen state
     pub half_open_requests: u32,
 }
@@ -191,6 +188,7 @@ impl CircuitBreakerTracker {
             state: CircuitBreakerState::Closed,
             failure_count: 0,
             opened_at: 0,
+            opened_by: None,
             half_open_requests: 0,
         }
     }
@@ -386,7 +384,7 @@ pub fn record_transfer_failure(env: &Env, config: &CircuitBreakerConfig) {
 
     // Emit circuit breaker event if state changed to Open
     if breaker.state == CircuitBreakerState::Open {
-        emit_breaker_opened_event(env, breaker.failure_count);
+        crate::events::emit_circuit_breaker_opened(env, breaker.failure_count);
     }
 
     // Persist updated breaker state
@@ -422,7 +420,7 @@ pub fn manual_trip(env: &Env, admin: &Address) {
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
-    emit_breaker_opened_event(env, breaker.failure_count);
+    emit_breaker_opened_by_admin_event(env, breaker.failure_count, admin);
     let _ = admin;
 }
 
@@ -457,7 +455,7 @@ pub fn manual_reset(env: &Env, admin: &Address) -> Result<(), NavinError> {
     extend_breaker_key_ttl(env, &breaker_key);
 
     // Emit reset event
-    emit_breaker_reset_event(env, admin);
+    crate::events::emit_circuit_breaker_reset(env, admin);
 
     Ok(())
 }
@@ -505,6 +503,16 @@ fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
     env.events().publish(
         (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
         (failure_count, env.ledger().timestamp()),
+    );
+}
+
+/// Emit `circuit_breaker_opened` naming the admin that opened the breaker.
+///
+/// Used by [`manual_trip`], where the actor is known.
+fn emit_breaker_opened_by_admin_event(env: &Env, failure_count: u32, admin: &Address) {
+    env.events().publish(
+        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (failure_count, env.ledger().timestamp(), admin.clone()),
     );
 }
 
