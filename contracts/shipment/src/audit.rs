@@ -62,6 +62,8 @@ pub struct AuditLogEntry {
     pub actor: Address,
     /// Target of the action (user whose role changed)
     pub target: Address,
+    /// Role affected by the action (when applicable)
+    pub target_role: Option<Role>,
     /// Timestamp of the event
     pub timestamp: u64,
 }
@@ -81,7 +83,7 @@ pub fn log_role_assigned(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -91,6 +93,7 @@ pub fn log_role_assigned(
         event_type: AuditEventType::RoleAssigned,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
     };
 
@@ -115,7 +118,7 @@ pub fn log_role_revoked(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -125,6 +128,7 @@ pub fn log_role_revoked(
         event_type: AuditEventType::RoleRevoked,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
     };
 
@@ -149,7 +153,7 @@ pub fn log_role_suspended(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -159,6 +163,7 @@ pub fn log_role_suspended(
         event_type: AuditEventType::RoleSuspended,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
     };
 
@@ -183,7 +188,7 @@ pub fn log_role_reactivated(
     env: &Env,
     admin: &Address,
     target: &Address,
-    _role: &Role,
+    role: &Role,
 ) -> Result<u64, NavinError> {
     let entry_id = get_next_audit_entry_id(env)?;
     let timestamp = env.ledger().timestamp();
@@ -193,6 +198,7 @@ pub fn log_role_reactivated(
         event_type: AuditEventType::RoleReactivated,
         actor: admin.clone(),
         target: target.clone(),
+        target_role: Some(role.clone()),
         timestamp,
     };
 
@@ -774,12 +780,22 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
         AuditEventType::AuditCleanup => crate::event_topics::AUDIT_CLEANUP,
     };
 
+    // Serialize target_role to a symbol for the event payload (None => "None")
+    let role_symbol = entry.target_role.as_ref().map(|r| match r {
+        Role::Company => soroban_sdk::Symbol::new(env, "Company"),
+        Role::Carrier => soroban_sdk::Symbol::new(env, "Carrier"),
+        Role::Guardian => soroban_sdk::Symbol::new(env, "Guardian"),
+        Role::Operator => soroban_sdk::Symbol::new(env, "Operator"),
+        Role::Unassigned => soroban_sdk::Symbol::new(env, "Unassigned"),
+    });
+
     env.events().publish(
         (soroban_sdk::Symbol::new(env, event_type),),
         (
             entry.entry_id,
             entry.actor.clone(),
             entry.target.clone(),
+            role_symbol,
             entry.timestamp,
         ),
     );
