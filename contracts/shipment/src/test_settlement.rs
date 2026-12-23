@@ -927,3 +927,409 @@ fn test_auto_mint_nft_enabled_mints_settlement_proof() {
     // The proof is minted to the settlement recipient (the carrier on release).
     assert_eq!(nft.owner_of(&shipment_id), carrier);
 }
+
+// ── #1362: get_shipment_settlements paginated query ──────────────────────────
+
+#[test]
+fn test_get_shipment_settlements_deposit_and_two_milestones_in_order() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let ms1 = soroban_sdk::symbol_short!("port");
+    let ms2 = soroban_sdk::symbol_short!("final");
+    let mut milestones = soroban_sdk::Vec::new(&env);
+    milestones.push_back((ms1.clone(), 40));
+    milestones.push_back((ms2.clone(), 60));
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(&env),
+        &milestones,
+        &(env.ledger().timestamp() + 86_400),
+    );
+
+    client.deposit_escrow(&company, &shipment_id, &1_000);
+    client.update_status(
+        &carrier,
+        &shipment_id,
+        &ShipmentStatus::InTransit,
+        &seeded_hash(&env, 1),
+    );
+    // Recording each configured payment milestone releases its escrow share.
+    client.record_milestone(&carrier, &shipment_id, &ms1, &seeded_hash(&env, 2));
+    client.record_milestone(&carrier, &shipment_id, &ms2, &seeded_hash(&env, 3));
+
+    // Active settlement is cleared within each transaction.
+    assert!(client.get_active_settlement(&shipment_id).is_none());
+
+    let records = client.get_shipment_settlements(&shipment_id, &0, &10);
+    assert_eq!(records.len(), 3);
+
+    let r0 = records.get(0).unwrap();
+    let r1 = records.get(1).unwrap();
+    let r2 = records.get(2).unwrap();
+
+    assert_eq!(r0.operation, SettlementOperation::Deposit);
+    assert_eq!(r0.amount, 1_000);
+    assert_eq!(r0.state, SettlementState::Completed);
+
+    assert_eq!(r1.operation, SettlementOperation::Release);
+    assert_eq!(r1.amount, 400);
+    assert_eq!(r1.to, carrier);
+    assert_eq!(r1.state, SettlementState::Completed);
+
+    assert_eq!(r2.operation, SettlementOperation::Release);
+    assert_eq!(r2.amount, 600);
+    assert_eq!(r2.to, carrier);
+    assert_eq!(r2.state, SettlementState::Completed);
+
+    assert!(r0.settlement_id < r1.settlement_id && r1.settlement_id < r2.settlement_id);
+}
+
+#[test]
+fn test_get_shipment_settlements_pagination_and_limit_cap() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(&env),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+
+    // Seed 55 settlement records for this shipment to verify both exact
+    // pagination (no duplicates / no skips) and capping at MAX_BATCH_QUERY_SIZE (50).
+    env.as_contract(&client.address, || {
+        for i in 1u64..=55 {
+            let record = SettlementRecord {
+                settlement_id: i,
+                shipment_id,
+                operation: SettlementOperation::Deposit,
+                state: SettlementState::Completed,
+                amount: i as i128 * 10,
+                from: company.clone(),
+                to: client.address.clone(),
+                initiated_at: i,
+                completed_at: Some(i),
+                error_code: None,
+            };
+            crate::storage::set_settlement(&env, &record);
+        }
+    });
+
+    // Limit larger than the batch query cap (50) is silently capped at 50.
+    let capped = client.get_shipment_settlements(&shipment_id, &0, &100);
+    assert_eq!(capped.len(), 50);
+    assert_eq!(capped.get(0).unwrap().settlement_id, 1);
+    assert_eq!(capped.get(49).unwrap().settlement_id, 50);
+
+    // Next page returns the remaining 5 with no duplicates and nothing skipped.
+    let remainder = client.get_shipment_settlements(&shipment_id, &50, &100);
+    assert_eq!(remainder.len(), 5);
+    assert_eq!(remainder.get(0).unwrap().settlement_id, 51);
+    assert_eq!(remainder.get(4).unwrap().settlement_id, 55);
+
+    // Walk in small pages of 7 and verify every ID 1..=55 appears exactly once in order.
+    let mut collected_ids = soroban_sdk::Vec::new(&env);
+    let mut offset = 0u32;
+    loop {
+        let page = client.get_shipment_settlements(&shipment_id, &offset, &7);
+        if page.is_empty() {
+            break;
+        }
+        for rec in page.iter() {
+            collected_ids.push_back(rec.settlement_id);
+        }
+        offset += page.len();
+    }
+    assert_eq!(collected_ids.len(), 55);
+    for idx in 0u32..55 {
+        assert_eq!(collected_ids.get(idx).unwrap(), (idx + 1) as u64);
+    }
+
+    // Zero limit and past-the-end offsets return empty lists.
+    assert!(client
+        .get_shipment_settlements(&shipment_id, &0, &0)
+        .is_empty());
+    assert!(client
+        .get_shipment_settlements(&shipment_id, &55, &10)
+        .is_empty());
+    assert!(client
+        .get_shipment_settlements(&shipment_id, &1_000, &10)
+        .is_empty());
+}
+
+#[test]
+fn test_get_shipment_settlements_empty_when_no_deposit() {
+    let (env, client, admin, _token_contract) = setup_initialized_shipment_env();
+    let company = Address::generate(&env);
+    let carrier = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    client.add_company(&admin, &company);
+    client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
+
+    let shipment_id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &dummy_hash(&env),
+        &soroban_sdk::Vec::new(&env),
+        &(env.ledger().timestamp() + 86_400),
+    );
+
+    let records = client.get_shipment_settlements(&shipment_id, &0, &10);
+    assert!(records.is_empty());
+}
+
+#[test]
+fn test_get_shipment_settlements_unknown_shipment_returns_not_found() {
+    let (_env, client, _admin, _token_contract) = setup_initialized_shipment_env();
+    assert_eq!(
+        client.try_get_shipment_settlements(&999, &0, &10),
+        Err(Ok(NavinError::ShipmentNotFound))
+    );
+}
+
+// ── #1364: single proposal executor parity across approve_action & execute_proposal ──
+
+#[test]
+fn test_force_release_parity_between_approve_action_and_execute_proposal() {
+    use soroban_sdk::testutils::Events as _;
+
+    // Path 1: auto-executed via approve_action (2-of-2 multisig).
+    let (env1, client1, admin1, _tok1) = setup_initialized_shipment_env();
+    let (_company1, carrier1, shipment1) = shipment_with_escrow(&env1, &client1, &admin1, 700);
+    let signer1 = Address::generate(&env1);
+    let mut admins1 = soroban_sdk::Vec::new(&env1);
+    admins1.push_back(admin1.clone());
+    admins1.push_back(signer1.clone());
+    client1.init_multisig(&admin1, &admins1, &2);
+
+    let reason1 = BytesN::from_array(&env1, &[0xA1u8; 32]);
+    let prop1 = client1.propose_action(
+        &admin1,
+        &AdminAction::ForceRelease(shipment1, reason1.clone()),
+    );
+    client1.approve_action(&signer1, &prop1);
+
+    let events1 = env1.events().all();
+    let has_escrow_released_1 = events1.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env1, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env1,
+                crate::event_topics::ESCROW_RELEASED,
+            ))
+    });
+    let has_force_released_1 = events1.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env1, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env1,
+                crate::event_topics::FORCE_RELEASED,
+            ))
+    });
+    assert!(has_escrow_released_1);
+    assert!(has_force_released_1);
+
+    let hist1 = client1.get_shipment_settlements(&shipment1, &0, &10);
+    assert_eq!(hist1.len(), 2);
+    let rel1 = hist1.get(1).unwrap();
+    assert_eq!(rel1.operation, SettlementOperation::Release);
+    assert_eq!(rel1.state, SettlementState::Completed);
+    assert_eq!(rel1.amount, 700);
+    assert_eq!(rel1.to, carrier1);
+    let escrow_key_present_1 = env1.as_contract(&client1.address, || {
+        env1.storage().persistent().has(&DataKey::Escrow(shipment1))
+    });
+    assert!(!escrow_key_present_1);
+    assert_eq!(
+        client1.get_shipment(&shipment1).status,
+        ShipmentStatus::Delivered
+    );
+
+    // Path 2: explicitly executed via execute_proposal (1-of-2 multisig).
+    let (env2, client2, admin2, _tok2) = setup_initialized_shipment_env();
+    let (_company2, carrier2, shipment2) = shipment_with_escrow(&env2, &client2, &admin2, 700);
+    let signer2 = Address::generate(&env2);
+    let mut admins2 = soroban_sdk::Vec::new(&env2);
+    admins2.push_back(admin2.clone());
+    admins2.push_back(signer2.clone());
+    client2.init_multisig(&admin2, &admins2, &1);
+
+    let reason2 = BytesN::from_array(&env2, &[0xA1u8; 32]);
+    let prop2 = client2.propose_action(
+        &admin2,
+        &AdminAction::ForceRelease(shipment2, reason2.clone()),
+    );
+    client2.execute_proposal(&prop2);
+
+    let events2 = env2.events().all();
+    let has_escrow_released_2 = events2.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env2, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env2,
+                crate::event_topics::ESCROW_RELEASED,
+            ))
+    });
+    let has_force_released_2 = events2.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env2, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env2,
+                crate::event_topics::FORCE_RELEASED,
+            ))
+    });
+    assert!(has_escrow_released_2);
+    assert!(has_force_released_2);
+
+    let hist2 = client2.get_shipment_settlements(&shipment2, &0, &10);
+    assert_eq!(hist2.len(), 2);
+    let rel2 = hist2.get(1).unwrap();
+    assert_eq!(rel2.operation, rel1.operation);
+    assert_eq!(rel2.state, rel1.state);
+    assert_eq!(rel2.amount, rel1.amount);
+    assert_eq!(rel2.to, carrier2);
+    let escrow_key_present_2 = env2.as_contract(&client2.address, || {
+        env2.storage().persistent().has(&DataKey::Escrow(shipment2))
+    });
+    assert!(!escrow_key_present_2);
+    assert_eq!(
+        client2.get_shipment(&shipment2).status,
+        ShipmentStatus::Delivered
+    );
+}
+
+#[test]
+fn test_force_refund_parity_between_approve_action_and_execute_proposal() {
+    use soroban_sdk::testutils::Events as _;
+
+    // Path 1: auto-executed via approve_action (2-of-2 multisig).
+    let (env1, client1, admin1, _tok1) = setup_initialized_shipment_env();
+    let (company1, _carrier1, shipment1) = shipment_with_escrow(&env1, &client1, &admin1, 850);
+    let signer1 = Address::generate(&env1);
+    let mut admins1 = soroban_sdk::Vec::new(&env1);
+    admins1.push_back(admin1.clone());
+    admins1.push_back(signer1.clone());
+    client1.init_multisig(&admin1, &admins1, &2);
+
+    let reason1 = BytesN::from_array(&env1, &[0xB2u8; 32]);
+    let prop1 = client1.propose_action(
+        &admin1,
+        &AdminAction::ForceRefund(shipment1, reason1.clone()),
+    );
+    client1.approve_action(&signer1, &prop1);
+
+    let events1 = env1.events().all();
+    let has_escrow_refunded_1 = events1.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env1, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env1,
+                crate::event_topics::ESCROW_REFUNDED,
+            ))
+    });
+    let has_force_refunded_1 = events1.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env1, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env1,
+                crate::event_topics::FORCE_REFUNDED,
+            ))
+    });
+    assert!(has_escrow_refunded_1);
+    assert!(has_force_refunded_1);
+
+    let hist1 = client1.get_shipment_settlements(&shipment1, &0, &10);
+    assert_eq!(hist1.len(), 2);
+    let ref1 = hist1.get(1).unwrap();
+    assert_eq!(ref1.operation, SettlementOperation::Refund);
+    assert_eq!(ref1.state, SettlementState::Completed);
+    assert_eq!(ref1.amount, 850);
+    assert_eq!(ref1.to, company1);
+    let escrow_key_present_1 = env1.as_contract(&client1.address, || {
+        env1.storage().persistent().has(&DataKey::Escrow(shipment1))
+    });
+    assert!(!escrow_key_present_1);
+    assert_eq!(
+        client1.get_shipment(&shipment1).status,
+        ShipmentStatus::Cancelled
+    );
+
+    // Path 2: explicitly executed via execute_proposal (1-of-2 multisig).
+    let (env2, client2, admin2, _tok2) = setup_initialized_shipment_env();
+    let (company2, _carrier2, shipment2) = shipment_with_escrow(&env2, &client2, &admin2, 850);
+    let signer2 = Address::generate(&env2);
+    let mut admins2 = soroban_sdk::Vec::new(&env2);
+    admins2.push_back(admin2.clone());
+    admins2.push_back(signer2.clone());
+    client2.init_multisig(&admin2, &admins2, &1);
+
+    let reason2 = BytesN::from_array(&env2, &[0xB2u8; 32]);
+    let prop2 = client2.propose_action(
+        &admin2,
+        &AdminAction::ForceRefund(shipment2, reason2.clone()),
+    );
+    client2.execute_proposal(&prop2);
+
+    let events2 = env2.events().all();
+    let has_escrow_refunded_2 = events2.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env2, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env2,
+                crate::event_topics::ESCROW_REFUNDED,
+            ))
+    });
+    let has_force_refunded_2 = events2.iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|t| soroban_sdk::Symbol::try_from_val(&env2, &t).ok())
+            == Some(soroban_sdk::Symbol::new(
+                &env2,
+                crate::event_topics::FORCE_REFUNDED,
+            ))
+    });
+    assert!(has_escrow_refunded_2);
+    assert!(has_force_refunded_2);
+
+    let hist2 = client2.get_shipment_settlements(&shipment2, &0, &10);
+    assert_eq!(hist2.len(), 2);
+    let ref2 = hist2.get(1).unwrap();
+    assert_eq!(ref2.operation, ref1.operation);
+    assert_eq!(ref2.state, ref1.state);
+    assert_eq!(ref2.amount, ref1.amount);
+    assert_eq!(ref2.to, company2);
+    let escrow_key_present_2 = env2.as_contract(&client2.address, || {
+        env2.storage().persistent().has(&DataKey::Escrow(shipment2))
+    });
+    assert!(!escrow_key_present_2);
+    assert_eq!(
+        client2.get_shipment(&shipment2).status,
+        ShipmentStatus::Cancelled
+    );
+}

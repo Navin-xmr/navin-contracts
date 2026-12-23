@@ -254,7 +254,7 @@ fn test_release_escrow_failure_leaves_escrow_unchanged() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
     let delivery_hash = BytesN::from_array(&env, &[0x71u8; 32]);
-    client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &delivery_hash);
+    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     let escrow_before = client.get_escrow_balance(&id);
 
@@ -309,7 +309,7 @@ fn test_token_failure_maps_to_token_transfer_failed_error() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
     let delivery_hash = BytesN::from_array(&env, &[0x73u8; 32]);
-    client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &delivery_hash);
+    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     let err = client
         .try_release_escrow(&receiver, &id)
@@ -359,7 +359,7 @@ fn test_release_failure_emits_no_release_event() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
     let delivery_hash = BytesN::from_array(&env, &[0x75u8; 32]);
-    client.update_status(&carrier, &id, &ShipmentStatus::Delivered, &delivery_hash);
+    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     let _ = client.try_release_escrow(&receiver, &id);
 

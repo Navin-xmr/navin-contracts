@@ -313,7 +313,7 @@ fn fuzz_escrow_release_never_exceeds_balance() {
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(2));
-        client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+        client.confirm_delivery(&receiver, &id, &h2);
 
         let before_balance = client.get_escrow_balance(&id);
         client.release_escrow(&receiver, &id);
@@ -376,7 +376,7 @@ fn fuzz_escrow_double_release_fails() {
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(11));
-        client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+        client.confirm_delivery(&receiver, &id, &h2);
 
         // First release — must succeed
         client.release_escrow(&receiver, &id);
@@ -480,7 +480,7 @@ fn fuzz_escrow_invariant_amount_lte_total() {
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(21));
-        client.update_status(&carrier, &id, &crate::ShipmentStatus::Delivered, &h2);
+        client.confirm_delivery(&receiver, &id, &h2);
         client.release_escrow(&receiver, &id);
 
         // Check invariant after release

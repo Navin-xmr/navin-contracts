@@ -9,8 +9,15 @@
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
+    use std::vec;
+    use std::vec::Vec;
+
     use crate::error_map::{error_info, ErrorCategory, RetryGuidance};
     use crate::errors::NavinError;
+    use std::vec;
+    use std::vec::Vec;
 
     /// Defines the expected content of the integration guide error table.
     /// Each tuple is (code, variant_name, category, retry_guidance).
@@ -501,6 +508,12 @@ mod tests {
                 category: NotFound,
                 retry: NoRetry,
             },
+            ErrorTableRow {
+                code: 80,
+                variant_name: Some("ProposalCancelled"),
+                category: InvalidState,
+                retry: NoRetry,
+            },
         ]
     }
 
@@ -650,6 +663,7 @@ mod tests {
             NavinError::NftMintFailed,
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
+            NavinError::ProposalCancelled,
         ];
 
         let table = expected_table();
