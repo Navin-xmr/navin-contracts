@@ -376,10 +376,11 @@ fn test_invalid_symbol_error_variant() {
     let result1 = crate::validation::validate_symbol(&env, &empty_symbol);
     assert_eq!(result1, Err(crate::NavinError::InvalidSymbol));
 
-    // length > 12 characters (24+ bytes in XDR)
+    // Up to 32 characters is valid (Soroban ScSymbol limit), so only the
+    // empty symbol maps to InvalidSymbol.
     let long_symbol = Symbol::new(&env, "toolongsymbolname");
     let result2 = crate::validation::validate_symbol(&env, &long_symbol);
-    assert_eq!(result2, Err(crate::NavinError::InvalidSymbol));
+    assert_eq!(result2, Ok(()));
 }
 
 // Issue #607 — ProposalExpired error variant

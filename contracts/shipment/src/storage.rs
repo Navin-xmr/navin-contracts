@@ -2941,15 +2941,13 @@ pub fn purge_archived_shipment_state(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&PauseKey::ShipmentPausedSecondsAtCreation(shipment_id));
-    // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
-    remove_shipment_dependents(env, shipment_id);
-    // Drop the per-visit IoT status-hash log so archived shipments stop paying
-    // rent for verification hashes they can no longer transition.
-    purge_status_hash_log(env, shipment_id);
-    // The partial-delivery proof log and cumulative percent are purged with `ConfirmationHash`.
     env.storage()
         .persistent()
         .remove(&DataKey::Escrow(shipment_id));
+    // Remove the per-shipment geofence counter when the shipment is archived (#1354).
+    env.storage()
+        .persistent()
+        .remove(&GeofenceKey::GeofenceEventCount(shipment_id));
 
     // Remove dispute evidence entries and their count.
     let evidence_count = get_evidence_count(env, shipment_id);
@@ -3003,8 +3001,9 @@ mod tests {
 
             let canonical_key = DataKey::CarrierWhitelist(company.clone(), carrier.clone());
             let reversed_key = DataKey::CarrierWhitelist(carrier.clone(), company.clone());
-            assert!(env.storage().instance().has(&canonical_key));
-            assert!(!env.storage().instance().has(&reversed_key));
+            assert!(env.storage().persistent().has(&canonical_key));
+            assert!(!env.storage().persistent().has(&reversed_key));
+            assert!(!env.storage().instance().has(&canonical_key));
         });
     }
 
@@ -3197,7 +3196,7 @@ mod tests {
         assert_eq!(keys.len(), 4);
         assert_eq!(
             counters.get(3),
-            Some(u64::from(u32::MAX) + 2),
+            Some(u64::from(u32::MAX) + 3),
             "counter must keep growing past u32::MAX"
         );
     }

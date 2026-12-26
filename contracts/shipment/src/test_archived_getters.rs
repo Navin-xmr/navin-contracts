@@ -70,7 +70,12 @@ fn test_all_getters_read_archived_shipment() {
     assert_eq!(client.get_event_count(&shipment_id), event_count);
     assert_eq!(client.get_shipment_reference(&shipment_id), reference);
     assert!(client.get_status_hash_history(&shipment_id).is_empty());
-    assert!(!client.verify_delivery_proof(&shipment_id, &proof_hash));
+    // A cancelled shipment never recorded a delivery proof (#1295); the
+    // archived record must still resolve, so this is not ShipmentNotFound.
+    assert_eq!(
+        client.try_verify_delivery_proof(&shipment_id, &proof_hash),
+        Err(Ok(crate::errors::NavinError::StatusHashNotFound))
+    );
 
     let ids = soroban_sdk::Vec::from_array(&env, [shipment_id]);
     let batch = client.get_shipments_batch(&ids);

@@ -389,6 +389,7 @@ pub fn record_transfer_failure(env: &Env, config: &CircuitBreakerConfig) {
 
     // Persist updated breaker state
     env.storage().persistent().set(&breaker_key, &breaker);
+    extend_breaker_key_ttl(env, &breaker_key);
 }
 
 /// Manually trip the circuit breaker open (admin-only).
@@ -414,14 +415,13 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
-    env.storage()
-        .persistent()
-        .set(&DataKey::ManualCircuitBreakerTrip, &true);
+    let trip_key = DataKey::ManualCircuitBreakerTrip;
+    env.storage().persistent().set(&trip_key, &true);
+    extend_breaker_key_ttl(env, &trip_key);
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
     emit_breaker_opened_by_admin_event(env, breaker.failure_count, admin);
-    let _ = admin;
 }
 
 /// Manually reset the circuit breaker (admin-only)
