@@ -3715,8 +3715,10 @@ impl NavinShipment {
         crate::validate_shipment_transition(&shipment.status, &new_status)?;
 
         // Prerequisite shipments (added via `add_shipment_dependency`) must all
-        // be Delivered before this shipment may advance to InTransit.
-        if new_status == ShipmentStatus::InTransit {
+        // be Delivered when the shipment first leaves `Created` for `InTransit`
+        // (#1357). Later returns to `InTransit` (e.g. from `AtCheckpoint`) are
+        // already on the road and must not re-check prerequisites.
+        if shipment.status == ShipmentStatus::Created && new_status == ShipmentStatus::InTransit {
             let prereqs = storage::get_shipment_prerequisites(&env, shipment_id);
             for i in 0..prereqs.len() {
                 let prereq_id = prereqs.get(i).unwrap();
@@ -5159,6 +5161,18 @@ impl NavinShipment {
             return Err(NavinError::InvalidStatus);
         }
 
+        // An unknown milestone is an input error for every caller, so resolve
+        // it before the carrier checkpoint gate.
+        let mut milestone_idx = None;
+        for (i, ms) in shipment.payment_milestones.iter().enumerate() {
+            if ms.0 == milestone_name {
+                milestone_idx = Some(i);
+                break;
+            }
+        }
+
+        let idx = milestone_idx.ok_or(NavinError::InvalidShipmentInput)?;
+
         if caller == shipment.carrier {
             require_active_carrier(&env, &caller)?;
 
@@ -5177,17 +5191,6 @@ impl NavinShipment {
                 return Err(NavinError::InvalidStatus);
             }
         }
-
-        // Check if milestone exists in payment_milestones
-        let mut milestone_idx = None;
-        for (i, ms) in shipment.payment_milestones.iter().enumerate() {
-            if ms.0 == milestone_name {
-                milestone_idx = Some(i);
-                break;
-            }
-        }
-
-        let idx = milestone_idx.ok_or(NavinError::InvalidShipmentInput)?;
 
         // Check if already in milestones_completed
         let mut already_completed = false;

@@ -130,21 +130,24 @@ fn wallet_auth_happy_path_full_lifecycle() {
         crate::ShipmentStatus::InTransit
     );
 
-    // Carrier wallet: update to Delivered
+    // Carriers cannot self-mark delivery (#1456).
     env.ledger().with_mut(|l| l.timestamp += 65);
-    client.update_status(
-        &carrier,
-        &id,
-        &crate::ShipmentStatus::Delivered,
-        &non_zero_hash(&env, 3),
+    assert_eq!(
+        client.try_update_status(
+            &carrier,
+            &id,
+            &crate::ShipmentStatus::Delivered,
+            &non_zero_hash(&env, 3),
+        ),
+        Err(Ok(crate::NavinError::InvalidStatus))
     );
+
+    // Receiver wallet: confirm delivery, which releases escrow to the carrier
+    client.confirm_delivery(&receiver, &id, &non_zero_hash(&env, 4));
     assert_eq!(
         client.get_shipment(&id).status,
         crate::ShipmentStatus::Delivered
     );
-
-    // Receiver wallet: release escrow to carrier
-    client.release_escrow(&receiver, &id);
     assert_eq!(client.get_escrow_balance(&id), 0);
 
     // Auth outcome: shipment finalized

@@ -294,9 +294,10 @@ mod tests {
         let deadline = future_deadline(&env);
         crate::test_utils::allow_carrier(&client, &company, &carrier);
 
+        let prereq_receiver = Address::generate(&env);
         let prereq_id = client.create_shipment(
             &company,
-            &Address::generate(&env),
+            &prereq_receiver,
             &carrier,
             &make_hash(&env, 30),
             &Vec::new(&env),
@@ -330,12 +331,8 @@ mod tests {
             &make_hash(&env, 33),
         );
         test_utils::advance_past_rate_limit(&env);
-        client.update_status(
-            &carrier,
-            &prereq_id,
-            &ShipmentStatus::Delivered,
-            &make_hash(&env, 34),
-        );
+        // Delivered is only reachable through receiver confirmation (#1456).
+        client.confirm_delivery(&prereq_receiver, &prereq_id, &make_hash(&env, 34));
         test_utils::advance_past_rate_limit(&env);
 
         client.update_status(
@@ -356,9 +353,10 @@ mod tests {
         let deadline = env.ledger().timestamp() + 100 * 86_400;
         crate::test_utils::allow_carrier(&client, &company, &carrier);
 
+        let prereq_receiver = Address::generate(&env);
         let prereq_id = client.create_shipment(
             &company,
-            &Address::generate(&env),
+            &prereq_receiver,
             &carrier,
             &make_hash(&env, 40),
             &Vec::new(&env),
@@ -383,12 +381,8 @@ mod tests {
             &make_hash(&env, 42),
         );
         test_utils::advance_past_rate_limit(&env);
-        client.update_status(
-            &carrier,
-            &prereq_id,
-            &ShipmentStatus::Delivered,
-            &make_hash(&env, 43),
-        );
+        // Delivered is only reachable through receiver confirmation (#1456).
+        client.confirm_delivery(&prereq_receiver, &prereq_id, &make_hash(&env, 43));
         client.archive_shipment(&admin, &prereq_id);
 
         // Dependent departs Created -> InTransit -> AtCheckpoint.

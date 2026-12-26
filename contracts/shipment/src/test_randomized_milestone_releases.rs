@@ -445,6 +445,14 @@ fn fuzz_milestone_order_enforced() {
             let mut s = crate::storage::get_shipment(&env, id).unwrap();
             s.status = ShipmentStatus::InTransit;
             crate::storage::set_shipment(&env, &s);
+            // Mark every checkpoint recorded so the carrier passes the #1188
+            // checkpoint gate and only the ordering rule is exercised.
+            for name in ["alpha", "beta", "gamma"] {
+                env.storage().persistent().set(
+                    &crate::types::MilestoneKey::CheckpointRecorded(id, Symbol::new(&env, name)),
+                    &true,
+                );
+            }
         });
 
         // beta before alpha must fail
@@ -529,10 +537,11 @@ fn fuzz_milestone_fractional_allocation() {
         let h1 = hash_from_seed(&env, seed.wrapping_add(10));
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
 
-        // Record milestones in order
-        for name in ["alpha", "beta", "gamma"] {
+        // Record milestones in order; recording a checkpoint pays it out.
+        for (n, name) in ["alpha", "beta", "gamma"].iter().enumerate() {
             env.ledger().with_mut(|l| l.timestamp += 65);
-            client.release_milestone_payment(&carrier, &id, &Symbol::new(&env, name));
+            let mh = hash_from_seed(&env, seed.wrapping_add(20 + n as u64));
+            client.record_milestone(&carrier, &id, &Symbol::new(&env, name), &mh);
             let s = client.get_shipment(&id);
             assert!(
                 s.escrow_amount >= 0,

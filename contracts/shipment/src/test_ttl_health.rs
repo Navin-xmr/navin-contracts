@@ -363,26 +363,15 @@ fn test_archive_rejected_while_escrow_unsettled() {
     );
     client.deposit_escrow(&company, &shipment_id, &1_000);
 
-    // Drive to a terminal status WITHOUT settling escrow: update_status never
-    // moves tokens (only confirm_delivery / settlement paths do).
-    client.update_status(
-        &admin,
-        &shipment_id,
-        &crate::ShipmentStatus::InTransit,
-        &BytesN::from_array(&env, &[0x32u8; 32]),
-    );
-    client.update_status(
-        &admin,
-        &shipment_id,
-        &crate::ShipmentStatus::AtCheckpoint,
-        &BytesN::from_array(&env, &[0x33u8; 32]),
-    );
-    client.update_status(
-        &admin,
-        &shipment_id,
-        &crate::ShipmentStatus::Delivered,
-        &BytesN::from_array(&env, &[0x34u8; 32]),
-    );
+    // No public entry point reaches Delivered with escrow still held
+    // (confirm_delivery releases it all, #1456), so the archive guard is
+    // defense in depth: patch the stored status to exercise it directly.
+    env.as_contract(&client.address, || {
+        let mut shipment = crate::storage::get_shipment(&env, shipment_id).unwrap();
+        shipment.status = crate::ShipmentStatus::Delivered;
+        crate::storage::set_shipment(&env, &shipment);
+    });
+    assert_eq!(client.get_escrow_balance(&shipment_id), 1_000);
 
     assert_eq!(
         client.try_archive_shipment(&admin, &shipment_id),
