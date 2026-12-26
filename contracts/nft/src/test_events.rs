@@ -347,7 +347,7 @@ fn test_failed_mint_emits_no_event() {
 #[test]
 fn test_approve_burn_emits_event() {
     let (env, _admin, client) = setup();
-    let owner = Address::generate(&env);
+    let owner = crate::test_utils::account_address(&env, 0);
     client.mint(&owner, &3);
     client.approve_burn(&3);
 
@@ -368,7 +368,7 @@ fn test_approve_burn_emits_event() {
 #[test]
 fn test_revoke_burn_approval_emits_event_and_blocks_burn() {
     let (env, _admin, client) = setup();
-    let owner = Address::generate(&env);
+    let owner = crate::test_utils::account_address(&env, 0);
     client.mint(&owner, &4);
     client.approve_burn(&4);
     client.revoke_burn_approval(&4);
@@ -391,18 +391,19 @@ fn test_revoke_burn_approval_emits_event_and_blocks_burn() {
         Err(Ok(crate::NftError::BurnNotApproved))
     );
 
-    // Revoking again is a no-op and emits nothing new.
+    // Revoking again is a no-op and emits nothing. `events().all()` only
+    // covers the most recent invocation, so it must hold no revoke event.
     client.revoke_burn_approval(&4);
     assert_eq!(
         count_events(&env, &client.address, event_topics::BURN_APPROVAL_REVOKED),
-        1
+        0
     );
 }
 
 #[test]
 fn test_transfer_clears_burn_approval() {
     let (env, _admin, client) = setup();
-    let alice = Address::generate(&env);
+    let alice = crate::test_utils::account_address(&env, 0);
     let bob = env.register(AcceptingReceiver, ());
     client.mint(&alice, &6);
     client.approve_burn(&6);

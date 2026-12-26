@@ -1312,7 +1312,7 @@ mod tests {
     #[test]
     fn test_mint_batch_accepts_max_batch() {
         let (env, _admin, client) = setup();
-        let recipient = Address::generate(&env);
+        let recipient = crate::test_utils::account_address(&env, 0);
         let mut recipients = Vec::new(&env);
         let mut token_ids = Vec::new(&env);
         for token_id in 1..=MAX_BATCH_SIZE as u64 {
@@ -1356,7 +1356,7 @@ mod tests {
     #[test]
     fn test_burn_batch_accepts_max_batch() {
         let (env, admin, client) = setup();
-        let owner = Address::generate(&env);
+        let owner = crate::test_utils::account_address(&env, 0);
         let mut recipients = Vec::new(&env);
         let mut token_ids = Vec::new(&env);
         for token_id in 1..=MAX_BATCH_SIZE as u64 {
@@ -1475,8 +1475,8 @@ mod tests {
     #[test]
     fn test_approve_rejects_past_expiration_ledger() {
         let (env, _admin, client) = setup();
-        let owner = Address::generate(&env);
-        let operator = Address::generate(&env);
+        let owner = crate::test_utils::account_address(&env, 0);
+        let operator = crate::test_utils::account_address(&env, 1);
         client.mint(&owner, &1);
         env.ledger().with_mut(|l| l.sequence_number = 100);
 
@@ -1487,7 +1487,7 @@ mod tests {
     #[test]
     fn test_approve_rejects_self_approval() {
         let (env, _admin, client) = setup();
-        let owner = Address::generate(&env);
+        let owner = crate::test_utils::account_address(&env, 0);
         client.mint(&owner, &1);
 
         let res = client.try_approve(&owner, &1, &None);
@@ -1497,8 +1497,8 @@ mod tests {
     #[test]
     fn test_revoke_approval_rejects_unapproved_operator() {
         let (env, _admin, client) = setup();
-        let owner = Address::generate(&env);
-        let operator = Address::generate(&env);
+        let owner = crate::test_utils::account_address(&env, 0);
+        let operator = crate::test_utils::account_address(&env, 1);
         client.mint(&owner, &1);
 
         // No approval active
@@ -1506,7 +1506,7 @@ mod tests {
         assert_eq!(res, Err(Ok(NftError::ApprovalNotActive)));
 
         // Different operator approved
-        let other_operator = Address::generate(&env);
+        let other_operator = crate::test_utils::account_address(&env, 2);
         client.approve(&other_operator, &1, &None);
         let res2 = client.try_revoke_approval(&operator, &1);
         assert_eq!(res2, Err(Ok(NftError::ApprovalNotActive)));
@@ -1515,9 +1515,9 @@ mod tests {
     #[test]
     fn test_transfer_from_rejects_not_owner() {
         let (env, _admin, client) = setup();
-        let owner = Address::generate(&env);
-        let non_owner = Address::generate(&env);
-        let operator = Address::generate(&env);
+        let owner = crate::test_utils::account_address(&env, 0);
+        let non_owner = crate::test_utils::account_address(&env, 1);
+        let operator = crate::test_utils::account_address(&env, 2);
         let recipient = test_utils::account_address(&env, 0);
         client.mint(&owner, &1);
         client.approve(&operator, &1, &None);

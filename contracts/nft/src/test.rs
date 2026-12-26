@@ -177,7 +177,7 @@ fn test_per_token_ttl_extended_on_access() {
 
     // Advance ledger to reduce TTL below threshold
     env.ledger().with_mut(|ledger| {
-        ledger.sequence_number += crate::TTL_THRESHOLD + 1000;
+        ledger.sequence_number += crate::TTL_EXTENSION - crate::TTL_THRESHOLD + 1_000;
     });
 
     // Extend instance TTL to prevent contract expiration during the test
@@ -232,7 +232,7 @@ fn test_get_token_uri_extends_ttl() {
 
     // Advance ledger
     env.ledger().with_mut(|ledger| {
-        ledger.sequence_number += crate::TTL_THRESHOLD + 1000;
+        ledger.sequence_number += crate::TTL_EXTENSION - crate::TTL_THRESHOLD + 1_000;
     });
 
     // Extend instance TTL
@@ -270,7 +270,7 @@ fn test_transfer_extends_per_token_ttl() {
 
     // Advance ledger
     env.ledger().with_mut(|ledger| {
-        ledger.sequence_number += crate::TTL_THRESHOLD + 1000;
+        ledger.sequence_number += crate::TTL_EXTENSION - crate::TTL_THRESHOLD + 1_000;
     });
 
     // Extend instance TTL
