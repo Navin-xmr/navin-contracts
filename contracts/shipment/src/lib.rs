@@ -206,6 +206,8 @@ mod test_ttl_health;
 mod test_verification;
 
 #[cfg(test)]
+mod budget_bench;
+#[cfg(test)]
 mod e2e_test;
 #[cfg(test)]
 mod stress_test;
