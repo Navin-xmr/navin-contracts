@@ -132,9 +132,15 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
+      # `cargo fuzz build` has no `--locked` flag, so check the committed
+      # lockfile separately: this fails if fuzz/Cargo.lock is out of date.
+      - name: Verify fuzz lockfile is up to date
+        working-directory: fuzz
+        run: cargo +nightly metadata --locked --format-version 1 > /dev/null
+
       - name: Build all fuzz targets
         working-directory: fuzz
-        run: cargo +nightly fuzz build --locked
+        run: cargo +nightly fuzz build
 
   required-checks:
     name: Required Checks

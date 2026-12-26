@@ -7,10 +7,10 @@ use soroban_sdk::{
     Address, Env,
 };
 
-/// Drives the RBAC surface (`add_company`, `add_carrier`, `revoke_role`,
-/// `get_role`) with an attacker-controlled action sequence, then asserts the
-/// one invariant that must hold no matter what the sequence was: a caller
-/// who is not the contract admin can never grant or revoke a role.
+// Drives the RBAC surface (`add_company`, `add_carrier`, `revoke_role`,
+// `get_role`) with an attacker-controlled action sequence, then asserts the
+// one invariant that must hold no matter what the sequence was: a caller
+// who is not the contract admin can never grant or revoke a role.
 fuzz_target!(|data: &[u8]| {
     if data.is_empty() {
         return;
