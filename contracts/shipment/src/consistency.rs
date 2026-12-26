@@ -75,7 +75,7 @@ pub enum ConsistencyViolation {
 pub fn check_shipment_invariants(env: &Env, shipment_id: u64) -> Vec<ConsistencyViolation> {
     let mut violations: Vec<ConsistencyViolation> = Vec::new(env);
 
-    let shipment = match storage::get_shipment(env, shipment_id) {
+    let shipment = match storage::get_shipment_including_archived(env, shipment_id) {
         Some(s) => s,
         None => {
             violations.push_back(ConsistencyViolation::MissingShipment(shipment_id));
@@ -156,7 +156,7 @@ pub fn check_batch_consistency(env: &Env, ids: &Vec<u64>) -> Vec<ConsistencyViol
     let mut ref_created_at: Option<u64> = None;
 
     for id in ids.iter() {
-        let shipment = match storage::get_shipment(env, id) {
+        let shipment = match storage::get_shipment_including_archived(env, id) {
             Some(s) => s,
             None => continue, // MissingShipment already recorded above.
         };
@@ -218,7 +218,7 @@ pub fn check_status_count_consistency_range(
     ];
 
     for id in start_id..=end {
-        if let Some(shipment) = storage::get_shipment(env, id) {
+        if let Some(shipment) = storage::get_shipment_including_archived(env, id) {
             for (status, count) in actual.iter_mut() {
                 if shipment.status == *status {
                     *count += 1;
