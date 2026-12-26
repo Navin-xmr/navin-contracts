@@ -49,7 +49,7 @@ fn test_confirm_delivery_success_at_checkpoint() {
 }
 
 #[test]
-fn test_update_status_delivered_decrements_active_count_before_release() {
+fn test_confirm_delivery_decrements_active_count_once() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     let company = Address::generate(&env);
     let receiver = Address::generate(&env);
@@ -85,8 +85,14 @@ fn test_update_status_delivered_decrements_active_count_before_release() {
         &BytesN::from_array(&env, &[33u8; 32]),
     );
 
+    // confirm_delivery released the escrow and finalized the shipment, so a
+    // follow-up release is rejected and must not touch the active count again.
     assert_eq!(client.get_active_shipment_count(&company), 0);
-    client.release_escrow(&receiver, &shipment_id);
+    assert_eq!(client.get_escrow_balance(&shipment_id), 0);
+    assert_eq!(
+        client.try_release_escrow(&receiver, &shipment_id),
+        Err(Ok(crate::NavinError::ShipmentFinalized))
+    );
     assert_eq!(client.get_active_shipment_count(&company), 0);
 }
 
@@ -143,6 +149,7 @@ fn test_release_escrow_unauthorized() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -180,6 +187,7 @@ fn test_refund_escrow_unauthorized() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -212,6 +220,7 @@ fn test_raise_dispute_unauthorized() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -239,6 +248,7 @@ fn test_resolve_dispute_unauthorized() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -273,6 +283,7 @@ fn test_resolve_dispute_partial_refund() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -314,8 +325,8 @@ fn test_record_milestone_unauthorized() {
 
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
-
     client.add_carrier(&admin, &carrier);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,
@@ -354,6 +365,7 @@ fn test_record_milestones_batch_unauthorized() {
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
     client.add_carrier(&admin, &carrier);
+    crate::test_utils::allow_carrier(&client, &company, &carrier);
 
     let shipment_id = client.create_shipment(
         &company,

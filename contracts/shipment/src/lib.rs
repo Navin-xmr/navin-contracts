@@ -5615,9 +5615,14 @@ impl NavinShipment {
         })
     }
 
-    /// Release escrowed funds to the carrier after delivery confirmation.
+    /// Release escrow still held by a Delivered shipment to the carrier.
     /// Only the receiver or admin can trigger release.
-    /// Shipment must be in Delivered status.
+    ///
+    /// `confirm_delivery` and the final `confirm_partial_delivery` already
+    /// release all remaining escrow and finalize the shipment, so for those
+    /// this returns `ShipmentFinalized`. It exists to settle shipments that
+    /// reached Delivered with escrow left over, e.g. ones delivered through
+    /// `update_status` before that path was closed (#1456).
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -5633,6 +5638,7 @@ impl NavinShipment {
     /// * `NavinError::Unauthorized` - If caller isn't receiver or admin.
     /// * `NavinError::InvalidStatus` - If contract expects specific lifecycle constraint and differs.
     /// * `NavinError::InsufficientFunds` - If payload is fully released and balances are zeroed out.
+    /// * `NavinError::ShipmentFinalized` - If the shipment is already settled.
     ///
     /// # Examples
     /// ```rust
@@ -5657,8 +5663,8 @@ impl NavinShipment {
     /// # let shipment_id = client.create_shipment(&admin, &receiver, &carrier, &data_hash, &milestones, &deadline);
     /// # client.update_status(&carrier, &shipment_id, &ShipmentStatus::InTransit, &BytesN::from_array(&env, &[2u8; 32]));
     /// # client.confirm_delivery(&receiver, &shipment_id, &BytesN::from_array(&env, &[3u8; 32]));
-    /// // Manually release any remaining escrow to the carrier after delivery is confirmed.
-    /// client.release_escrow(&receiver, &shipment_id);
+    /// // confirm_delivery already released everything, so a manual release is rejected.
+    /// assert!(client.try_release_escrow(&receiver, &shipment_id).is_err());
     /// ```
     pub fn release_escrow(env: Env, caller: Address, shipment_id: u64) -> Result<(), NavinError> {
         require_initialized(&env)?;
