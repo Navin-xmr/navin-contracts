@@ -77,6 +77,7 @@ So:
 | `DataKey::RoleSuspended(Address, Role)` | Persistent |
 | `DataKey::CompanySuspended(Address)` | Persistent |
 | `DataKey::CarrierWhitelist(Address, Address)` | Persistent |
+| `DataKey::CarrierSuspendedBy(Address, Address)` | Persistent |
 
 ### Shipment and Escrow State
 
@@ -118,6 +119,7 @@ So:
 | `DataKey::Proposal(u64)` | Persistent |
 | `DataKey::ProposalDigest(u64)` | Persistent |
 | `DataKey::ProposalSalt(BytesN<32>)` | Instance |
+| `DataKey::OpenProposalIds` | Instance |
 
 ### Audit Log
 
@@ -125,6 +127,8 @@ So:
 |-----|------|
 | `DataKey::AuditEntry(u64)` | Persistent |
 | `DataKey::AuditEntryCount` | Persistent |
+| `DataKey::CompanyAuditEntryCount(Address)` | Persistent |
+| `DataKey::CompanyAuditEntryTotal` | Persistent |
 
 ### Settlement Records
 
@@ -142,6 +146,7 @@ So:
 | `DataKey::ActorQuota(Address)` | Persistent |
 | `DataKey::CircuitBreakerState` | Persistent |
 | `DataKey::CircuitBreakerConfig` | Persistent |
+| `DataKey::ManualCircuitBreakerTrip` | Persistent |
 | `DataKey::CompanyCreationQuota(Address)` | Persistent |
 | `DataKey::CreationQuotaConfig` | Persistent |
 
@@ -167,6 +172,36 @@ So:
 |-----|------|
 | `DisputeKey::EvidenceCount(u64)` | Persistent |
 | `DisputeKey::Evidence(u64, u32)` | Persistent |
+| `DisputeKey::EvidenceCountBy(u64, Address)` | Persistent |
+| `DisputeKey::EvidenceSeen(u64, Address, BytesN<32>)` | Persistent |
+| `DisputeKey::EvidenceRecord(u64, u32)` | Persistent |
+
+## `AuditKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `AuditKey::NextEntryId` | Persistent |
+| `AuditKey::LiveEntryAt(u32)` | Persistent |
+
+`NextEntryId` hands out unique audit entry IDs; `LiveEntryAt` is a compact
+index of the live entries so cleanup can swap-remove without scanning.
+
+## `DependencyKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `DependencyKey::DeliveredMarker(u64)` | Persistent |
+
+Marks that a shipment reached `Delivered`, so dependents can still be checked
+after the shipment itself has been archived.
+
+## `MilestoneKey` (`types.rs`)
+
+| Key | Tier |
+|-----|------|
+| `MilestoneKey::CheckpointRecorded(u64, Symbol)` | Persistent |
+
+Set when a named checkpoint is recorded; `release_milestone_payment` requires it.
 
 ## `SettlementKey` (`types.rs`)
 

@@ -240,12 +240,14 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `shipment_cancelled`   | Lifecycle | `cancel_shipment`, `refund_escrow` (when it moves a `Created` shipment to `Cancelled`) |
 | `shipment_expired`     | Lifecycle | `check_deadline`                                                              |
 | `shipment_archived`    | Lifecycle | `archive_shipment`                                                            |
+| `metadata_updated`     | Lifecycle | `set_shipment_metadata`                                                       |
 | `escrow_deposited`     | Escrow    | `deposit_escrow`                                                              |
 | `escrow_released`      | Escrow    | `confirm_delivery`, `cancel_shipment`, `resolve_dispute`, `multi_sig_execute` |
 | `escrow_refunded`      | Escrow    | `cancel_shipment`, `resolve_dispute`, `check_deadline`, `multi_sig_execute`   |
 | `proof_mint_failed`    | Escrow    | Final settlement — see [proof_mint_failed](#proof_mint_failed)                |
 | `carrier_handoff`      | Carrier   | `carrier_handoff`                                                             |
 | `shipment_dependency_added` | Lifecycle | `add_shipment_dependency`                                                |
+| `dep_removed`          | Lifecycle | `remove_shipment_dependency`                                                  |
 | `condition_breach`     | Carrier   | `report_condition_breach`                                                     |
 | `carrier_breach`       | Carrier   | `report_condition_breach`                                                     |
 | `carrier_dispute_loss` | Carrier   | `resolve_dispute`                                                             |
@@ -263,11 +265,12 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `fee_config_updated`   | Admin     | `set_platform_fee`                                                              |
 | `proposal_digest`      | Admin     | `propose_action`                                                                |
 | `proposal_created`     | Admin     | `propose_action`, `propose_action_with_salt`                                   |
-| `config_updated`       | Admin     | `update_config`, `set_circuit_breaker_config`                                  |
+| `config_updated`       | Admin     | `update_config`, `configure_settlement_nft`, `set_circuit_breaker_config`      |
 | `quota_set`            | Admin     | `set_creation_quota`                                                            |
 | `init`                 | Admin     | `initialize`                                                                  |
 | `set_limit`            | Admin     | `set_shipment_limit`                                                          |
 | `set_cmp_limit`        | Admin     | `set_company_shipment_limit`                                                  |
+| `company_limit_removed` | Admin    | `remove_company_shipment_limit`                                               |
 | `circuit_breaker_opened` | Admin   | `trip_circuit_breaker`; any escrow token transfer whose failure reaches the breaker threshold |
 | `circuit_breaker_reset` | Admin    | `reset_circuit_breaker`                                                       |
 | `milestone_payment_released` | Escrow | `record_milestone`, `record_milestones_batch`, `release_milestone_payment` |
@@ -299,6 +302,7 @@ This enables safe parser upgrades and indexer deduplication during contract evol
 | `audit_company_reactivated` | Audit | `reactivate_company`                                                          |
 | `audit_carrier_suspended` | Audit   | `suspend_carrier`                                                              |
 | `audit_carrier_reactivated` | Audit | `reactivate_carrier`                                                          |
+| `audit_cleanup`        | Audit     | `cleanup_audit_logs`                                                           |
 | `ms_init`              | Multisig  | `init_multisig`                                                                |
 | `approve`              | Multisig  | `approve_action`                                                               |
 | `executed`             | Multisig  | `execute_proposal`                                                             |
@@ -485,6 +489,24 @@ Emitted when a terminal (finalized `Delivered` or `Cancelled`) shipment is moved
 
 ---
 
+### `metadata_updated`
+
+Emitted when a key/value metadata pair is set on a shipment.
+
+**Topic:** `"metadata_updated"`
+**Emitted by:** `set_shipment_metadata`
+
+| #   | Field         | Soroban Type | Description                              |
+| --- | ------------- | ------------ | ---------------------------------------- |
+| 1   | `shipment_id` | `u64`        | Shipment whose metadata changed          |
+| 2   | `caller`      | `Address`    | Address that set the metadata            |
+| 3   | `key`         | `Symbol`     | Metadata key                             |
+| 4   | `value`       | `Symbol`     | New value stored under `key`             |
+
+**Backend action:** Update the indexed metadata map for the shipment.
+
+---
+
 ## Escrow Events
 
 All three escrow events share one layout. Their `data_hash` is computed
@@ -616,6 +638,24 @@ Emitted when escrow is frozen due to a dispute or other safety mechanism.
 
 ---
 
+### `proof_mint_failed`
+
+Emitted when the settlement-proof NFT could not be minted for a final settlement. The settlement itself still completes; only the proof is missing.
+
+**Topic:** `"proof_mint_failed"`
+**Emitted by:** any final `Release` or `Refund` settlement (`complete_settlement`), when a settlement NFT contract is configured
+
+| #   | Field           | Soroban Type | Description                                 |
+| --- | --------------- | ------------ | ------------------------------------------- |
+| 1   | `shipment_id`   | `u64`        | Shipment that was settled                   |
+| 2   | `settlement_id` | `u64`        | Settlement record whose proof failed        |
+| 3   | `recipient`     | `Address`    | Address that should have received the proof |
+| 4   | `timestamp`     | `u64`        | Ledger timestamp (Unix seconds)             |
+
+**Backend action:** Record that this settlement has no on-chain proof; do not treat it as a failed settlement. The contract does not retry the mint.
+
+---
+
 ## Carrier Events
 
 ### `carrier_handoff`
@@ -657,6 +697,24 @@ Emitted when a company chains a shipment behind a prerequisite via `add_shipment
 | 3   | `company`      | `Address`    | Company that added the dependency              |
 
 **Backend action:** Record the dependency edge so the gating relationship is queryable off-chain too (the on-chain getter is `get_shipment_prerequisites`).
+
+---
+
+### `dep_removed`
+
+Emitted when a company removes a dependency added with `add_shipment_dependency`, so `dependent_id` is no longer gated on `prereq_id`.
+
+**Topic:** `"dep_removed"`
+**Emitted by:** `remove_shipment_dependency`
+**Caller role:** Company (must own the dependent shipment)
+
+| #   | Field          | Soroban Type | Description                              |
+| --- | -------------- | ------------ | ---------------------------------------- |
+| 1   | `dependent_id` | `u64`        | The shipment that is no longer gated     |
+| 2   | `prereq_id`    | `u64`        | The prerequisite that was removed        |
+| 3   | `company`      | `Address`    | Company that removed the dependency      |
+
+**Backend action:** Delete the dependency edge from the off-chain graph.
 
 ---
 
@@ -791,20 +849,19 @@ Emitted when the current admin withdraws a pending admin role transfer before it
 
 ---
 
-### `contract_upgraded`
+### `carrier_milestone_rate`
 
-Emitted after a milestone is recorded to track milestone completion rate.
+Emitted on delivery to record how completely the carrier reported checkpoint milestones.
 
 **Topic:** `"carrier_milestone_rate"`
 **Emitted by:** `confirm_delivery`, `confirm_partial_delivery`
 
 | #   | Field              | Soroban Type | Description                                |
 | --- | ------------------ | ------------ | ------------------------------------------ |
-| 1   | `shipment_id`      | `u64`        | Shipment with the milestone                |
-| 2   | `carrier`          | `Address`    | Carrier address                            |
+| 1   | `carrier`          | `Address`    | Carrier address                            |
+| 2   | `shipment_id`      | `u64`        | Shipment that was delivered                |
 | 3   | `milestones_hit`   | `u32`        | Number of milestones recorded              |
-| 4   | `milestones_total` | `u32`        | Total expected milestones for the shipment |
-| 5   | `rate`             | `u32`        | Percentage of milestones hit (0–100)       |
+| 4   | `total_milestones` | `u32`        | Total expected milestones for the shipment |
 
 **Backend action:** Update carrier milestone performance metrics; track consistency.
 
@@ -853,7 +910,7 @@ Emitted when a suspended carrier is reinstated.
 | 1 | `proposal_id` | `u64` | Cancelled proposal |
 | 2 | `cancelled_by` | `Address` | Address whose call completed the cancellation |
 | 3 | `schema_version` | `u32` | Event schema version (`2`) |
-| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 4 | `event_counter` | `u64` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ---
@@ -1198,20 +1255,43 @@ Emitted alongside `proposal_digest` when a multisig proposal is created. Unlike 
 
 | # | Field | Soroban Type | Description |
 |---|---|---|---|
+| 1 | `proposal_id` | `u64` | Unique proposal identifier |
+| 2 | `proposer` | `Address` | Admin that created the proposal |
+| 3 | `action` | `AdminAction` | The proposed action |
+| 4 | `expires_at` | `u64` | Ledger timestamp when the proposal expires |
+
+**Backend action:** Index pending proposals so signers can be notified without needing to reverse a digest.
+
+---
+
+### `config_updated`
+
+Emitted when contract configuration changes. Two payload shapes share this topic; the second field tells them apart.
+
+**Topic tuple:** `(Symbol("config_updated"),)`
+**Emitted by:** `update_config`, `configure_settlement_nft`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `admin` | `Address` | Admin that made the update |
+| 2 | `config` | `ContractConfig` | The full configuration after the update |
+
+**Emitted by:** `set_circuit_breaker_config`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
 | 1 | `admin` | `Address` | Admin that changed the circuit breaker configuration |
 | 2 | `config_type` | `Symbol` | Always `"circuit_breaker"` |
 | 3 | `failure_threshold` | `u32` | Failures before opening the breaker |
 | 4 | `recovery_timeout` | `u64` | Recovery timeout in seconds |
 | 5 | `half_open_max_requests` | `u32` | Requests allowed while half-open |
 | 6 | `schema_version` | `u32` | Event schema version (`2`) |
-| 7 | `event_counter` | `u32` | Monotonic global event counter |
+| 7 | `event_counter` | `u64` | Monotonic global event counter |
 | 8 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
-**Backend action:** Index pending proposals so signers can be notified without needing to reverse a digest.
+**Backend action:** Reload configuration; adjust runtime behavior accordingly.
 
-### `config_updated`
-
-Emitted when contract configuration changes (e.g., creation quota, shipment limits).
+---
 
 ### `circuit_breaker_opened`
 
@@ -1230,13 +1310,37 @@ Emitted when contract configuration changes (e.g., creation quota, shipment limi
 
 ### `role_revoked`
 
-| #   | Field       | Soroban Type     | Description                               |
-| --- | ----------- | ---------------- | ----------------------------------------- |
-| 1   | `config`    | `ContractConfig` | Updated configuration structure           |
-| 2   | `timestamp` | `u64`            | Ledger timestamp (Unix seconds) at update |
-| 3   | `admin`     | `Address`        | Admin that made the update                |
+Emitted when an admin revokes a role from an address.
 
-**Backend action:** Reload configuration; adjust runtime behavior accordingly.
+**Topic tuple:** `(Symbol("role_revoked"),)`
+**Emitted by:** `revoke_role` (and `remove_guardian` / `remove_operator`, which delegate to it)
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `admin` | `Address` | Admin that revoked the role |
+| 2 | `target` | `Address` | Address that lost the role |
+| 3 | `role` | `Role` | Role that was revoked |
+
+**Backend action:** Remove the role from the address in the access-control index.
+
+---
+
+### `role_changed`
+
+Emitted on every role assignment, revocation, suspension and reactivation, so indexers can follow the complete RBAC history from one stream.
+
+**Topic tuple:** `(Symbol("role_changed"),)`
+**Emitted by:** `add_company`, `add_carrier`, `add_guardian`, `add_operator`, `revoke_role`, `suspend_role`, `reactivate_role`, `suspend_company`, `reactivate_company`
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `action` | `RoleChangeAction` | `Assigned`, `Revoked`, `Suspended` or `Reactivated` |
+| 2 | `admin` | `Address` | Admin that made the change |
+| 3 | `target` | `Address` | Address whose role changed |
+| 4 | `role` | `Role` | Role affected by the change |
+| 5 | `timestamp` | `u64` | Ledger timestamp (Unix seconds) of the change |
+
+**Backend action:** Append to the RBAC history; update the address's current role state.
 
 ---
 
@@ -1244,22 +1348,30 @@ Emitted when contract configuration changes (e.g., creation quota, shipment limi
 
 Emitted when the creation quota (rate limit) is updated.
 
-**Topic:** `"quota_set"`
+**Topic tuple:** `(Symbol("quota_set"),)`
 **Emitted by:** `set_creation_quota`
 
-| #   | Field       | Soroban Type | Description                               |
-| --- | ----------- | ------------ | ----------------------------------------- |
-| 1   | `quota`     | `u32`        | Maximum shipments per quota window        |
-| 2   | `window`    | `u64`        | Duration of the quota window (seconds)    |
-| 3   | `timestamp` | `u64`        | Ledger timestamp (Unix seconds) at update |
-| 4   | `admin`     | `Address`    | Admin that set the quota                  |
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `admin` | `Address` | Admin that set the quota |
+| 2 | `max_per_window` | `u32` | Maximum shipments per quota window |
+| 3 | `window_seconds` | `u64` | Duration of the quota window (seconds) |
+
+**Backend action:** Update the rate limit shown to companies.
+
+---
+
+### `add_wl`
+
+**Topic tuple:** `(Symbol("add_wl"),)`
+**Emitted by:** `add_carrier_to_whitelist`
 
 | # | Field | Soroban Type | Description |
 |---|---|---|---|
 | 1 | `company` | `Address` | Company adding a carrier |
 | 2 | `carrier` | `Address` | Carrier added to the whitelist |
 | 3 | `schema_version` | `u32` | Event schema version (`2`) |
-| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 4 | `event_counter` | `u64` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ### `rm_wl`
@@ -1272,7 +1384,7 @@ Emitted when the creation quota (rate limit) is updated.
 | 1 | `company` | `Address` | Company removing a carrier |
 | 2 | `carrier` | `Address` | Carrier removed from the whitelist |
 | 3 | `schema_version` | `u32` | Event schema version (`2`) |
-| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 4 | `event_counter` | `u64` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ### `audit_role_assigned`
@@ -1362,11 +1474,26 @@ Emitted when the creation quota (rate limit) is updated.
 **Topic tuple:** `(Symbol("audit_carrier_reactivated"),)`
 **Emitted by:** `reactivate_carrier`
 
-All eleven audit topics below use the same payload order: `entry_id: u64`,
-`actor: Address`, `target: Address`, `timestamp: u64`. The topic name identifies the
-audit action; there is no separate action field in the payload.
+All twelve audit topics use the same payload order: `entry_id: u64`,
+`actor: Address`, `target: Address`, `role: Role`, `timestamp: u64`. The topic name
+identifies the audit action; there is no separate action field in the payload.
 
-The common payload tuple is `(entry_id, actor, target, timestamp)`.
+The common payload tuple is `(entry_id, actor, target, role, timestamp)`.
+
+### `audit_cleanup`
+
+**Topic tuple:** `(Symbol("audit_cleanup"),)`
+**Emitted by:** `cleanup_audit_logs` (only when at least one entry was removed)
+
+| # | Field | Soroban Type | Description |
+|---|---|---|---|
+| 1 | `entry_id` | `u64` | Live audit entry count after the cleanup |
+| 2 | `actor` | `Address` | Admin that ran the cleanup |
+| 3 | `target` | `Address` | Same as `actor` |
+| 4 | `role` | `Role` | Always `Unassigned` |
+| 5 | `timestamp` | `u64` | Ledger timestamp of the cleanup |
+
+**Backend action:** Drop mirrored audit entries older than the cleanup cutoff so the off-chain log matches on-chain state.
 
 ### `ms_init`
 
@@ -1378,7 +1505,7 @@ The common payload tuple is `(entry_id, actor, target, timestamp)`.
 | 1 | `admin_count` | `u32` | Number of configured multisig admins |
 | 2 | `threshold` | `u32` | Approvals required to execute a proposal |
 | 3 | `schema_version` | `u32` | Event schema version (`2`) |
-| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 4 | `event_counter` | `u64` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ### `approve` (multisig)
@@ -1395,7 +1522,7 @@ from the token contract's allowance-approval event below.
 | 2 | `approver` | `Address` | Admin approving the proposal |
 | 3 | `approval_count` | `u32` | Current number of approvals |
 | 4 | `schema_version` | `u32` | Event schema version (`2`) |
-| 5 | `event_counter` | `u32` | Monotonic global event counter |
+| 5 | `event_counter` | `u64` | Monotonic global event counter |
 | 6 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ### `executed`
@@ -1408,7 +1535,7 @@ from the token contract's allowance-approval event below.
 | 1 | `proposal_id` | `u64` | Executed proposal |
 | 2 | `action` | `AdminAction` | Executed multisig action |
 | 3 | `schema_version` | `u32` | Event schema version (`2`) |
-| 4 | `event_counter` | `u32` | Monotonic global event counter |
+| 4 | `event_counter` | `u64` | Monotonic global event counter |
 | 5 | `idempotency_key` | `BytesN<32>` | Deterministic event idempotency key |
 
 ---
@@ -2258,7 +2385,6 @@ Emitted when the contract is initialized.
 | --- | ---------------- | ------------ | ----------------------------------- |
 | 1   | `admin`          | `Address`    | Admin address set at initialization |
 | 2   | `token_contract` | `Address`    | Token contract for escrow payments  |
-| 3   | `timestamp`      | `u64`        | Ledger timestamp (Unix seconds)     |
 
 **Backend action:** Log contract initialization; verify all configuration was applied.
 
@@ -2273,9 +2399,8 @@ Emitted when the global shipment limit is updated.
 
 | #   | Field       | Soroban Type | Description                               |
 | --- | ----------- | ------------ | ----------------------------------------- |
-| 1   | `limit`     | `u32`        | New global shipment limit                 |
-| 2   | `timestamp` | `u64`        | Ledger timestamp (Unix seconds) at update |
-| 3   | `admin`     | `Address`    | Admin that set the limit                  |
+| 1   | `admin`     | `Address`    | Admin that set the limit                  |
+| 2   | `limit`     | `u32`        | New global shipment limit                 |
 
 **Backend action:** Apply new limit to future shipment creation requests.
 
@@ -2290,12 +2415,27 @@ Emitted when a per-company shipment limit is updated.
 
 | #   | Field       | Soroban Type | Description                               |
 | --- | ----------- | ------------ | ----------------------------------------- |
-| 1   | `company`   | `Address`    | Company address                           |
-| 2   | `limit`     | `u32`        | New company-specific limit                |
-| 3   | `timestamp` | `u64`        | Ledger timestamp (Unix seconds) at update |
-| 4   | `admin`     | `Address`    | Admin that set the limit                  |
+| 1   | `admin`     | `Address`    | Admin that set the limit                  |
+| 2   | `company`   | `Address`    | Company address                           |
+| 3   | `limit`     | `u32`        | New company-specific limit                |
 
 **Backend action:** Store company-specific quota; apply to this company's future shipments.
+
+---
+
+### `company_limit_removed`
+
+Emitted when a per-company shipment limit is removed, so the company falls back to the global limit.
+
+**Topic:** `"company_limit_removed"`
+**Emitted by:** `remove_company_shipment_limit`
+
+| #   | Field     | Soroban Type | Description                         |
+| --- | --------- | ------------ | ----------------------------------- |
+| 1   | `admin`   | `Address`    | Admin that removed the limit        |
+| 2   | `company` | `Address`    | Company whose override was removed  |
+
+**Backend action:** Drop the company-specific quota; apply the global limit from now on.
 
 ---
 

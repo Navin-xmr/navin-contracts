@@ -346,10 +346,11 @@ pub fn emit_milestone_recorded(
     env: &Env,
     shipment_id: u64,
     status: &ShipmentStatus,
+    checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, status, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
     crate::storage::increment_milestone_event_count(env, shipment_id);
 }
 
@@ -368,16 +369,18 @@ pub fn emit_handoff_milestone_recorded(
     env: &Env,
     shipment_id: u64,
     status: &ShipmentStatus,
+    checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
-    publish_milestone_recorded(env, shipment_id, status, data_hash, reporter);
+    publish_milestone_recorded(env, shipment_id, status, checkpoint, data_hash, reporter);
 }
 
 fn publish_milestone_recorded(
     env: &Env,
     shipment_id: u64,
     status: &ShipmentStatus,
+    checkpoint: &Symbol,
     data_hash: &BytesN<32>,
     reporter: &Address,
 ) {
@@ -389,7 +392,7 @@ fn publish_milestone_recorded(
             data_hash.clone(),
             env.ledger().timestamp(),
             reporter.clone(),
-            EVENT_SCHEMA_VERSION,
+            checkpoint.clone(),
         ),
     );
 }
@@ -1104,7 +1107,7 @@ pub fn emit_company_limit_updated(env: &Env, admin: &Address, company: &Address,
 
 pub fn emit_company_limit_removed(env: &Env, admin: &Address, company: &Address) {
     env.events().publish(
-        (Symbol::new(env, "company_limit_removed"),),
+        (Symbol::new(env, crate::event_topics::COMPANY_LIMIT_REMOVED),),
         (admin.clone(), company.clone()),
     );
 }
@@ -1291,7 +1294,10 @@ pub fn emit_shipment_dependency_removed(
     company: &Address,
 ) {
     env.events().publish(
-        (Symbol::new(env, "dep_removed"),),
+        (Symbol::new(
+            env,
+            crate::event_topics::SHIPMENT_DEPENDENCY_REMOVED,
+        ),),
         (dependent_id, prereq_id, company.clone()),
     );
 }

@@ -141,6 +141,10 @@ pub const SHIPMENT_LIMIT_UPDATED: &str = "set_limit";
 /// string for this event; indexers filter on it, so it must not be renamed.
 pub const COMPANY_LIMIT_UPDATED: &str = "set_cmp_limit";
 
+/// Emitted by `remove_company_shipment_limit` when a per-company override is
+/// dropped and the company falls back to the global limit.
+pub const COMPANY_LIMIT_REMOVED: &str = "company_limit_removed";
+
 // ── RBAC ──────────────────────────────────────────────────────────────────────
 
 /// Emitted when a role is revoked from an address.
@@ -215,6 +219,10 @@ pub const CARRIER_HANDOFF: &str = "carrier_handoff";
 /// Emitted when a company chains a shipment behind a prerequisite via
 /// `add_shipment_dependency`.
 pub const SHIPMENT_DEPENDENCY_ADDED: &str = "shipment_dependency_added";
+
+/// Emitted when a company removes a dependency edge via
+/// `remove_shipment_dependency`, ungating the dependent shipment.
+pub const SHIPMENT_DEPENDENCY_REMOVED: &str = "dep_removed";
 
 // ── Notifications ─────────────────────────────────────────────────────────────
 
@@ -365,6 +373,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     CONTRACT_INITIALIZED,
     SHIPMENT_LIMIT_UPDATED,
     COMPANY_LIMIT_UPDATED,
+    COMPANY_LIMIT_REMOVED,
     ROLE_REVOKED,
     ROLE_CHANGED,
     WHITELIST_ADDED,
@@ -387,6 +396,7 @@ pub(crate) const ALL_TOPICS: &[&str] = &[
     AUDIT_CLEANUP,
     CARRIER_HANDOFF,
     SHIPMENT_DEPENDENCY_ADDED,
+    SHIPMENT_DEPENDENCY_REMOVED,
     NOTIFICATION,
     EVIDENCE_ADDED,
     ESCROW_FROZEN,
@@ -433,6 +443,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (CARRIER_ON_TIME_DELIVERY, HASH_DOMAIN_CARRIER),
     (CARRIER_HANDOFF, HASH_DOMAIN_CARRIER),
     (SHIPMENT_DEPENDENCY_ADDED, HASH_DOMAIN_SHIPMENT),
+    (SHIPMENT_DEPENDENCY_REMOVED, HASH_DOMAIN_SHIPMENT),
     (CARRIER_HANDOFF_COMPLETED, HASH_DOMAIN_CARRIER),
     (CARRIER_MILESTONE_RATE, HASH_DOMAIN_CARRIER),
     (CARRIER_SUSPENDED, HASH_DOMAIN_CARRIER),
@@ -451,6 +462,7 @@ const NON_DEFAULT_HASH_DOMAINS: &[(&str, u8)] = &[
     (CONTRACT_INITIALIZED, HASH_DOMAIN_ADMIN),
     (SHIPMENT_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
     (COMPANY_LIMIT_UPDATED, HASH_DOMAIN_ADMIN),
+    (COMPANY_LIMIT_REMOVED, HASH_DOMAIN_ADMIN),
     (PROPOSAL_DIGEST, HASH_DOMAIN_ADMIN),
     (PROPOSAL_CREATED, HASH_DOMAIN_ADMIN),
     (CONFIG_UPDATED, HASH_DOMAIN_ADMIN),
@@ -584,6 +596,7 @@ mod tests {
             "carrier_milestone_rate",
             "admin_proposed",
             "admin_transferred",
+            "admin_transfer_cancelled",
             "contract_upgraded",
             "migration_reported",
             "contract_paused",
@@ -595,6 +608,7 @@ mod tests {
             "init",
             "set_limit",
             "set_cmp_limit",
+            "company_limit_removed",
             "role_revoked",
             "role_changed",
             "add_wl",
@@ -614,18 +628,24 @@ mod tests {
             "audit_company_reactivated",
             "audit_carrier_suspended",
             "audit_carrier_reactivated",
+            "audit_cleanup",
             "carrier_handoff",
+            "shipment_dependency_added",
+            "dep_removed",
             "notification",
             "evidence_added",
             "escrow_frozen",
+            "proof_mint_failed",
             "carrier_suspended",
             "carrier_reactivated",
             "delivery_confirmed",
             "geofence_event",
             "eta_updated",
             "proposal_digest",
+            "proposal_created",
             "config_updated",
             "quota_set",
+            "metadata_updated",
             "shipment_archived",
             "circuit_breaker_opened",
             "circuit_breaker_reset",

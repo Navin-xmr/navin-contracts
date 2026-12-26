@@ -3,6 +3,7 @@
 extern crate std;
 
 use super::test_helpers::*;
+use crate::types::Role;
 
 // ForceRelease with reason_hash: verifies reason hash is persisted in event stream and queryable.
 // Ensures audit trail contains the admin-provided reason for the force release.
@@ -174,33 +175,49 @@ fn test_remove_roles_emits_events_and_writes_audit_entries() {
     client.add_guardian(&admin, &guardian);
     client.add_operator(&admin, &operator);
 
-    client.remove_guardian(&admin, &guardian);
-    client.remove_operator(&admin, &operator);
-
-    for target in [guardian, operator] {
-        let entries = client.query_audit_history_for_target(&target);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(
-            entries.get(1).unwrap().event_type,
-            crate::audit::AuditEventType::RoleRevoked
-        );
-        assert_eq!(entries.get(1).unwrap().actor, admin);
-    }
-
-    let role_revoked_topic = Symbol::new(&env, crate::event_topics::ROLE_REVOKED);
-    let mut role_revoked_events = 0;
-    for event in env.events().all().iter() {
-        if event.0 == client.address {
-            if let Some(first_val) = event.1.get(0) {
-                if let Ok(topic) = Symbol::try_from_val(&env, &first_val) {
-                    if topic == role_revoked_topic {
-                        role_revoked_events += 1;
-                    }
-                }
+    // `env.events().all()` only holds the latest invocation's events, so check
+    // each removal before making another contract call.
+    let role_revoked_payloads = |env: &Env| {
+        let topic = Symbol::new(env, crate::event_topics::ROLE_REVOKED);
+        let mut payloads = std::vec::Vec::new();
+        for (contract, topics, data) in env.events().all().iter() {
+            if contract != client.address {
+                continue;
+            }
+            let Some(first) = topics.get(0) else {
+                continue;
+            };
+            if Symbol::try_from_val(env, &first).ok() == Some(topic.clone()) {
+                let payload: (Address, Address, Role) = data.into_val(env);
+                payloads.push(payload);
             }
         }
+        payloads
+    };
+
+    client.remove_guardian(&admin, &guardian);
+    assert_eq!(
+        role_revoked_payloads(&env),
+        std::vec![(admin.clone(), guardian.clone(), Role::Guardian)]
+    );
+
+    client.remove_operator(&admin, &operator);
+    assert_eq!(
+        role_revoked_payloads(&env),
+        std::vec![(admin.clone(), operator.clone(), Role::Operator)]
+    );
+
+    for (target, role) in [(guardian, Role::Guardian), (operator, Role::Operator)] {
+        let entries = client.query_audit_history_for_target(&target);
+        assert_eq!(entries.len(), 2);
+        let revoked = entries.get(1).unwrap();
+        assert_eq!(
+            revoked.event_type,
+            crate::audit::AuditEventType::RoleRevoked
+        );
+        assert_eq!(revoked.actor, admin);
+        assert_eq!(revoked.role, role);
     }
-    assert_eq!(role_revoked_events, 2);
 }
 
 /// Long topics the contract emits must produce a key (issue #1220).

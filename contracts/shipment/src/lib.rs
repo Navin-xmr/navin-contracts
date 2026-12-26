@@ -4793,7 +4793,14 @@ impl NavinShipment {
         // increments the milestone event count used by the payload-size guard
         // above — do not increment it again here, or every milestone would
         // consume two units of the configured budget instead of one.
-        events::emit_milestone_recorded(&env, shipment_id, &shipment.status, &data_hash, &carrier);
+        events::emit_milestone_recorded(
+            &env,
+            shipment_id,
+            &shipment.status,
+            &checkpoint,
+            &data_hash,
+            &carrier,
+        );
 
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
@@ -5030,6 +5037,7 @@ impl NavinShipment {
                 &env,
                 shipment_id,
                 &mut_shipment.status,
+                &checkpoint,
                 &data_hash,
                 &carrier,
             );
@@ -6280,6 +6288,7 @@ impl NavinShipment {
             &env,
             shipment_id,
             &shipment.status,
+            &symbol_short!("handoff"),
             &handoff_hash,
             &current_carrier,
         );

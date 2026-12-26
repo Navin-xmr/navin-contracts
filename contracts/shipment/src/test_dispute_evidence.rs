@@ -119,10 +119,13 @@ fn test_reading_evidence_of_undisputed_shipment_is_not_found() {
 
 /// Filling the dispute to `max_evidence_per_dispute` succeeds; the next
 /// submission is rejected and leaves the stored count untouched.
+///
+/// Each party may submit `max(cap / 3, 1)` entries, so the three parties
+/// share the cap and fill it together.
 #[test]
 fn test_evidence_cap_is_enforced() {
     let (env, client, admin, token) = setup();
-    let (id, _company, receiver, _carrier) = disputed_shipment(&env, &client, &admin, &token);
+    let (id, company, receiver, carrier) = disputed_shipment(&env, &client, &admin, &token);
 
     // Lower the cap so the test does not have to write the 255 default.
     const CAP: u32 = 3;
@@ -130,10 +133,10 @@ fn test_evidence_cap_is_enforced() {
     cfg.max_evidence_per_dispute = CAP;
     client.update_config(&admin, &cfg);
 
-    for i in 0..CAP {
+    for (i, party) in [&receiver, &carrier, &company].into_iter().enumerate() {
         // Vary the hash so no two entries are identical.
         let hash = BytesN::from_array(&env, &[(i + 1) as u8; 32]);
-        assert_eq!(client.add_dispute_evidence(&receiver, &id, &hash), i);
+        assert_eq!(client.add_dispute_evidence(party, &id, &hash), i as u32);
     }
 
     assert_eq!(client.get_dispute_evidence_count(&id), CAP);
@@ -146,6 +149,36 @@ fn test_evidence_cap_is_enforced() {
 
     // The rejected submission must not have been recorded.
     assert_eq!(client.get_dispute_evidence_count(&id), CAP);
+}
+
+/// One party cannot fill the whole dispute: once it reaches its share of the
+/// cap, its next entry is rejected while the other parties can still submit.
+/// Resubmitting a hash the same party already sent is rejected too.
+#[test]
+fn test_evidence_per_party_limit_and_duplicates() {
+    let (env, client, admin, token) = setup();
+    let (id, _company, receiver, carrier) = disputed_shipment(&env, &client, &admin, &token);
+
+    let mut cfg = client.get_contract_config();
+    cfg.max_evidence_per_dispute = 6;
+    client.update_config(&admin, &cfg);
+
+    let first = BytesN::from_array(&env, &[1u8; 32]);
+    client.add_dispute_evidence(&receiver, &id, &first);
+    assert_eq!(
+        client.try_add_dispute_evidence(&receiver, &id, &first),
+        Err(Ok(NavinError::EvidenceLimitExceeded))
+    );
+
+    client.add_dispute_evidence(&receiver, &id, &BytesN::from_array(&env, &[2u8; 32]));
+    assert_eq!(
+        client.try_add_dispute_evidence(&receiver, &id, &BytesN::from_array(&env, &[3u8; 32])),
+        Err(Ok(NavinError::EvidenceLimitExceeded))
+    );
+
+    // The same hash from another party is a separate submission.
+    assert_eq!(client.add_dispute_evidence(&carrier, &id, &first), 2);
+    assert_eq!(client.get_dispute_evidence_count(&id), 3);
 }
 
 /// Evidence may only be attached while the dispute is open.

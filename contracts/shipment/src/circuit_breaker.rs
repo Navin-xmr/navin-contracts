@@ -17,7 +17,7 @@
 //! - Comprehensive state transition tests
 //! - Clear error messages
 
-use crate::{errors::NavinError, types::*};
+use crate::{errors::NavinError, event_topics, types::*};
 use soroban_sdk::{contracttype, Address, Env};
 
 /// Circuit breaker states
@@ -501,7 +501,10 @@ pub fn get_breaker_status(
 
 fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_OPENED,
+        ),),
         (failure_count, env.ledger().timestamp()),
     );
 }
@@ -511,14 +514,20 @@ fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
 /// Used by [`manual_trip`], where the actor is known.
 fn emit_breaker_opened_by_admin_event(env: &Env, failure_count: u32, admin: &Address) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_OPENED,
+        ),),
         (failure_count, env.ledger().timestamp(), admin.clone()),
     );
 }
 
 fn emit_breaker_reset_event(env: &Env, admin: &Address) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_reset"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_RESET,
+        ),),
         (admin.clone(), env.ledger().timestamp()),
     );
 }

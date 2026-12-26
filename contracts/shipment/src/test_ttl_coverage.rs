@@ -504,7 +504,7 @@ fn test_extend_shipment_ttl_renews_dispute_evidence() {
 
         let persistent = env.storage().persistent();
         assert!(persistent.get_ttl(&DisputeKey::EvidenceCount(shipment_id)) >= EXTEND_TO);
-        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 0)) >= EXTEND_TO);
-        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 1)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::EvidenceRecord(shipment_id, 0)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::EvidenceRecord(shipment_id, 1)) >= EXTEND_TO);
     });
 }
