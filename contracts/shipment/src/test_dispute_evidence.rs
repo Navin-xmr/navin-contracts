@@ -261,7 +261,11 @@ fn test_evidence_records_paging_is_ordered_and_capped() {
     }
 
     let page = client.get_dispute_evidence_records(&id, &0, &u32::MAX);
-    assert_eq!(page.len(), 50, "page size must be capped at MAX_BATCH_QUERY_SIZE");
+    assert_eq!(
+        page.len(),
+        50,
+        "page size must be capped at MAX_BATCH_QUERY_SIZE"
+    );
     for (i, record) in page.iter().enumerate() {
         assert_eq!(record.hash, BytesN::from_array(&env, &[(i + 1) as u8; 32]));
     }
@@ -273,7 +277,10 @@ fn test_evidence_records_paging_is_ordered_and_capped() {
         BytesN::from_array(&env, &[51u8; 32])
     );
 
-    assert_eq!(client.get_dispute_evidence_records(&id, &TOTAL, &10).len(), 0);
+    assert_eq!(
+        client.get_dispute_evidence_records(&id, &TOTAL, &10).len(),
+        0
+    );
     assert_eq!(client.get_dispute_evidence_records(&id, &0, &0).len(), 0);
 }
 

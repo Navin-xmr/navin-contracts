@@ -422,7 +422,7 @@ mod tests {
             env.storage()
                 .temporary()
                 .remove(&crate::types::DataKey::ArchivedShipment(prereq_id));
-            crate::storage::set_shipment_dependency(&env, dependent_id, undelivered_id);
+            crate::storage::set_shipment_dependency(&env, dependent_id, undelivered_id).unwrap();
         });
 
         // Returning from AtCheckpoint -> InTransit must succeed regardless of

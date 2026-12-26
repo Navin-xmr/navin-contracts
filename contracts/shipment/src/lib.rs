@@ -51,8 +51,6 @@ pub mod proposals;
 mod storage;
 #[cfg(test)]
 mod test_archived_getters;
-mod test_dependency_resolution;
-mod test_dispute_freeze_clear;
 #[cfg(test)]
 mod test_audit_trail;
 #[cfg(test)]
@@ -66,7 +64,11 @@ mod test_cross_contract_integration;
 #[cfg(test)]
 mod test_delivery_escrow;
 #[cfg(test)]
-// mod test_error_codes; // temp
+mod test_dependency_resolution;
+#[cfg(test)]
+mod test_dispute_freeze_clear;
+#[cfg(test)]
+mod test_error_codes;
 #[cfg(test)]
 mod test_handoff_breach;
 #[cfg(test)]
@@ -163,8 +165,6 @@ mod test_batch_queries;
 #[cfg(test)]
 mod test_circuit_breaker_reset;
 #[cfg(test)]
-mod test_issues_1401_1400_1399_1398;
-#[cfg(test)]
 mod test_consistency;
 #[cfg(test)]
 mod test_counter_overflow;
@@ -178,6 +178,8 @@ mod test_hash_domain_separation;
 mod test_invalid_shipment_input;
 #[cfg(test)]
 mod test_iot_verification;
+#[cfg(test)]
+mod test_issues_1401_1400_1399_1398;
 #[cfg(test)]
 mod test_pause;
 #[cfg(test)]
@@ -209,7 +211,6 @@ mod e2e_test;
 mod stress_test;
 #[cfg(test)]
 mod test_dispute_evidence;
-mod test_shipment_dependencies;
 
 #[cfg(test)]
 mod test_instance_storage_bounded;
@@ -279,8 +280,7 @@ fn extend_shipment_ttl_cached(env: &Env, shipment_id: u64, threshold: u32, exten
 /// live one; mutating entry points deliberately keep reading persistent
 /// storage only and still reject archived shipments.
 fn get_shipment_for_read(env: &Env, shipment_id: u64) -> Result<Shipment, NavinError> {
-    storage::get_shipment_including_archived(env, shipment_id)
-        .ok_or(NavinError::ShipmentNotFound)
+    storage::get_shipment_including_archived(env, shipment_id).ok_or(NavinError::ShipmentNotFound)
 }
 
 /// Shared existence check for the status-hash read paths.
@@ -2197,7 +2197,7 @@ impl NavinShipment {
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the guardian address.
-    pub fn remove_guardian(env: Env, _admin: Address, guardian: Address) -> Result<(), NavinError> {
+    pub fn remove_guardian(env: Env, admin: Address, guardian: Address) -> Result<(), NavinError> {
         // Check that the guardian address holds the Guardian role before revoking.
         // Without this check `remove_guardian(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -2212,7 +2212,7 @@ impl NavinShipment {
     /// This is a thin wrapper over [`Self::revoke_role`], so authorization,
     /// self-revocation protection, events, and behavior are identical to calling
     /// `revoke_role` directly for the operator address.
-    pub fn remove_operator(env: Env, _admin: Address, operator: Address) -> Result<(), NavinError> {
+    pub fn remove_operator(env: Env, admin: Address, operator: Address) -> Result<(), NavinError> {
         // Check that the operator address holds the Operator role before revoking.
         // Without this check `remove_operator(admin, some_company)` would silently
         // revoke that address's Company role.
@@ -4792,14 +4792,7 @@ impl NavinShipment {
         // increments the milestone event count used by the payload-size guard
         // above — do not increment it again here, or every milestone would
         // consume two units of the configured budget instead of one.
-        events::emit_milestone_recorded(
-            &env,
-            shipment_id,
-            &shipment.status,
-            &checkpoint,
-            &data_hash,
-            &carrier,
-        );
+        events::emit_milestone_recorded(&env, shipment_id, &shipment.status, &data_hash, &carrier);
 
         // Mark this checkpoint as recorded so `release_milestone_payment` can
         // require a real checkpoint before a carrier may release its payment.
@@ -5036,7 +5029,6 @@ impl NavinShipment {
                 &env,
                 shipment_id,
                 &mut_shipment.status,
-                &checkpoint,
                 &data_hash,
                 &carrier,
             );
@@ -5807,12 +5799,7 @@ impl NavinShipment {
 
             if !was_already_cancelled {
                 let empty_reason_hash = BytesN::from_array(&env, &[0u8; 32]);
-                events::emit_shipment_cancelled(
-                    &env,
-                    shipment_id,
-                    &caller,
-                    &empty_reason_hash,
-                );
+                events::emit_shipment_cancelled(&env, shipment_id, &caller, &empty_reason_hash);
             }
 
             Ok(())
@@ -6291,7 +6278,6 @@ impl NavinShipment {
             &env,
             shipment_id,
             &shipment.status,
-            &symbol_short!("handoff"),
             &handoff_hash,
             &current_carrier,
         );
@@ -6630,16 +6616,6 @@ impl NavinShipment {
             return Err(NavinError::Unauthorized);
         }
 
-        let old_admin = storage::get_admin(&env);
-
-        storage::set_admin(&env, &new_admin);
-        storage::clear_proposed_admin(&env);
-
-        // Also update the role for the new admin if it's not already set
-        storage::set_company_role(&env, &new_admin);
-        swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
-
-        events::emit_admin_transferred(&env, &old_admin, &new_admin);
         // Logged here (not in `transfer_admin`) because the transfer only
         // takes effect once the proposed admin accepts it — logging at
         // proposal time would record transfers that never complete.
@@ -6715,7 +6691,7 @@ impl NavinShipment {
         let already_initialized = storage::get_multisig_threshold(&env).is_some();
         if already_initialized {
             let now = env.ledger().timestamp();
-            let mut open_ids = match storage::get_open_proposal_ids(&env) {
+            let open_ids = match storage::get_open_proposal_ids(&env) {
                 Some(ids) => ids,
                 None => {
                     // Migration for contracts upgraded with proposals already in flight:
@@ -6850,7 +6826,33 @@ impl NavinShipment {
         }
 
         storage::set_shipment_dependency(&env, dependent_id, prereq_id)?;
+        events::emit_shipment_dependency_added(&env, dependent_id, prereq_id, &company);
         Ok(())
+    }
+
+    /// Read the prerequisite shipment ids that must all reach `Delivered`
+    /// before `shipment_id` may advance to `InTransit`.
+    ///
+    /// # Arguments
+    /// * `env` - Execution environment.
+    /// * `shipment_id` - The dependent shipment to query.
+    ///
+    /// # Returns
+    /// * The prerequisite shipment ids added via `add_shipment_dependency`,
+    ///   in the order they were added. Empty if none have been added.
+    ///
+    /// # Errors
+    /// * `NavinError::NotInitialized` - If contract is not initialized.
+    /// * `NavinError::ShipmentNotFound` - If `shipment_id` is unknown.
+    pub fn get_shipment_prerequisites(
+        env: Env,
+        shipment_id: u64,
+    ) -> Result<soroban_sdk::Vec<u64>, NavinError> {
+        require_initialized(&env)?;
+        if storage::get_shipment(&env, shipment_id).is_none() {
+            return Err(NavinError::ShipmentNotFound);
+        }
+        Ok(storage::get_shipment_prerequisites(&env, shipment_id))
     }
 
     /// Remove a prerequisite dependency from a dependent shipment.
@@ -7027,133 +7029,7 @@ impl NavinShipment {
     pub fn execute_proposal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
         require_initialized(&env)?;
         require_not_paused(&env)?;
-        Self::execute_proposal_internal(env, proposal_id)
-    }
-
-    /// Internal function to execute a proposal.
-    fn execute_proposal_internal(env: Env, proposal_id: u64) -> Result<(), NavinError> {
-        let mut proposal =
-            storage::get_proposal(&env, proposal_id).ok_or(NavinError::ProposalNotFound)?;
-
-        // Check if proposal has expired
-        let now = env.ledger().timestamp();
-        if now > proposal.expires_at {
-            return Err(NavinError::ProposalExpired);
-        }
-
-        // Check if already executed
-        if proposal.executed {
-            return Err(NavinError::ProposalAlreadyExecuted);
-        }
-
-        // Check if threshold is met
-        let threshold = storage::get_multisig_threshold(&env).unwrap_or(2);
-        if proposal.approvals.len() < threshold {
-            return Err(NavinError::InsufficientApprovals);
-        }
-
-        // Mark as executed
-        proposal.executed = true;
-        storage::set_proposal(&env, &proposal);
-
-        // Execute the action (clone action before matching to avoid move issues)
-        let action = proposal.action.clone();
-        match action {
-            crate::types::AdminAction::Upgrade(wasm_hash) => {
-                let new_version = storage::get_version(&env)
-                    .checked_add(1)
-                    .ok_or(NavinError::CounterOverflow)?;
-
-                storage::set_version(&env, new_version);
-                events::emit_contract_upgraded(&env, &proposal.proposer, &wasm_hash, new_version);
-                env.deployer().update_current_contract_wasm(wasm_hash);
-            }
-            crate::types::AdminAction::TransferAdmin(new_admin) => {
-                let old_admin = storage::get_admin(&env);
-                storage::set_admin(&env, &new_admin);
-                storage::set_company_role(&env, &new_admin);
-                swap_admin_in_multisig_list(&env, &old_admin, &new_admin);
-                events::emit_admin_transferred(&env, &old_admin, &new_admin);
-            }
-            crate::types::AdminAction::ForceRelease(shipment_id, reason_hash) => {
-                // Reason hash is mandatory and must be non-zero for audit trail.
-                validation::validate_hash(&reason_hash)?;
-
-                let mut shipment =
-                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
-
-                // Terminal shipments have already had their status/counters settled.
-                if shipment.status == ShipmentStatus::Delivered
-                    || shipment.status == ShipmentStatus::Cancelled
-                {
-                    return Err(NavinError::ShipmentAlreadyCompleted);
-                }
-
-                let escrow_amount = shipment.escrow_amount;
-                if escrow_amount > 0 {
-                    let destination = shipment.carrier.clone();
-                    settle_escrow(
-                        &env,
-                        &mut shipment,
-                        &destination,
-                        SettlementOperation::Release,
-                        ShipmentStatus::Delivered,
-                    )?;
-                } else {
-                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Delivered)?;
-                }
-
-                // Emit the dedicated force-release event with reason hash for audit trail
-                events::emit_force_released(
-                    &env,
-                    shipment_id,
-                    &proposal.proposer,
-                    &reason_hash,
-                    escrow_amount,
-                );
-            }
-            crate::types::AdminAction::ForceRefund(shipment_id, reason_hash) => {
-                // Reason hash is mandatory and must be non-zero for audit trail.
-                validation::validate_hash(&reason_hash)?;
-
-                let mut shipment =
-                    storage::get_shipment(&env, shipment_id).ok_or(NavinError::ShipmentNotFound)?;
-
-                // Terminal shipments have already had their status/counters settled.
-                if shipment.status == ShipmentStatus::Delivered
-                    || shipment.status == ShipmentStatus::Cancelled
-                {
-                    return Err(NavinError::ShipmentAlreadyCompleted);
-                }
-
-                let escrow_amount = shipment.escrow_amount;
-                if escrow_amount > 0 {
-                    let destination = shipment.sender.clone();
-                    settle_escrow(
-                        &env,
-                        &mut shipment,
-                        &destination,
-                        SettlementOperation::Refund,
-                        ShipmentStatus::Cancelled,
-                    )?;
-                } else {
-                    apply_settlement_status(&env, &mut shipment, ShipmentStatus::Cancelled)?;
-                }
-
-                // Emit the dedicated force-refund event with reason hash for audit trail
-                events::emit_force_refunded(
-                    &env,
-                    shipment_id,
-                    &proposal.proposer,
-                    &reason_hash,
-                    escrow_amount,
-                );
-            }
-        }
-
-        events::emit_proposal_executed(&env, proposal_id, &proposal.action);
-
-        Ok(())
+        proposals::execute_proposal_internal(&env, proposal_id)
     }
 
     /// Get a proposal by ID.
@@ -7979,7 +7855,12 @@ impl NavinShipment {
         config::validate_config(&cfg).map_err(|_| NavinError::InvalidConfig)?;
         config::set_config(&env, &cfg).map_err(|_| NavinError::InvalidConfig)?;
 
-        events::emit_quota_set(&env, &admin, max_per_window, cfg.creation_quota_window_seconds);
+        events::emit_quota_set(
+            &env,
+            &admin,
+            max_per_window,
+            cfg.creation_quota_window_seconds,
+        );
 
         Ok(())
     }
@@ -8010,7 +7891,10 @@ impl NavinShipment {
         match storage::get_creation_quota(&env, &company) {
             None => Ok((0, cfg.creation_quota_max)),
             Some(t) => {
-                if now >= t.window_start.saturating_add(cfg.creation_quota_window_seconds) {
+                if now
+                    >= t.window_start
+                        .saturating_add(cfg.creation_quota_window_seconds)
+                {
                     Ok((0, cfg.creation_quota_max))
                 } else {
                     let used = t.count;
@@ -8036,7 +7920,7 @@ impl NavinShipment {
     ///   `compute_proposal_digest`.
     /// * `propose_action_with_salt` (salted):
     ///   `sha256(proposal_id_be_u64 || action_xdr || salt)` — reproduce it
-    ///   with `compute_proposal_digest_with_salt`, given the proposer's salt.
+    ///   with `compute_salted_proposal_digest`, given the proposer's salt.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -8064,7 +7948,7 @@ impl NavinShipment {
     ///
     /// This covers unsalted proposals only. For a proposal created with
     /// `propose_action_with_salt` (`Proposal::salted == true`), use
-    /// `compute_proposal_digest_with_salt` instead.
+    /// `compute_salted_proposal_digest` instead.
     ///
     /// # Arguments
     /// * `env` - Execution environment.
@@ -8099,7 +7983,7 @@ impl NavinShipment {
     ///
     /// # Returns
     /// * `BytesN<32>` - The SHA-256 digest.
-    pub fn compute_proposal_digest_with_salt(
+    pub fn compute_salted_proposal_digest(
         env: Env,
         proposal_id: u64,
         action: crate::types::AdminAction,
@@ -8204,7 +8088,11 @@ fn check_and_update_creation_quota_by(
         });
 
     // Roll window if expired.
-    if now >= tracker.window_start.saturating_add(cfg.creation_quota_window_seconds) {
+    if now
+        >= tracker
+            .window_start
+            .saturating_add(cfg.creation_quota_window_seconds)
+    {
         tracker.window_start = now;
         tracker.count = 0;
     }

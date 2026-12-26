@@ -90,7 +90,8 @@ pub fn propose_action_inner(
                 return Err(NavinError::InvalidConfig);
             }
         }
-        AdminAction::ForceRelease(shipment_id, reason_hash) | AdminAction::ForceRefund(shipment_id, reason_hash) => {
+        AdminAction::ForceRelease(shipment_id, reason_hash)
+        | AdminAction::ForceRefund(shipment_id, reason_hash) => {
             validation::validate_hash(reason_hash)?;
             let shipment =
                 storage::get_shipment(env, *shipment_id).ok_or(NavinError::ShipmentNotFound)?;
@@ -323,11 +324,7 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             env.deployer().update_current_contract_wasm(wasm_hash);
         }
         AdminAction::TransferAdmin(new_admin) => {
-            let old_admin = storage::get_admin(env);
-            storage::set_admin(env, &new_admin);
-            storage::set_company_role(env, &new_admin);
-            crate::swap_admin_in_multisig_list(env, &old_admin, &new_admin);
-            events::emit_admin_transferred(env, &old_admin, &new_admin);
+            audit::complete_admin_transfer(env, &new_admin)?;
         }
         AdminAction::ForceRelease(shipment_id, reason_hash) => {
             // Reason hash is mandatory and must be non-zero for audit trail.
@@ -356,22 +353,6 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             } else {
                 crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Delivered)?;
             }
-
-            let old_status = shipment.status.clone();
-            shipment.status = ShipmentStatus::Delivered;
-            shipment.updated_at = env.ledger().timestamp();
-            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
-
-            if old_status == ShipmentStatus::Disputed {
-                storage::clear_escrow_freeze_reason(env, shipment_id);
-            }
-
-            storage::decrement_status_count(env, &old_status);
-            storage::increment_status_count(env, &shipment.status);
-            storage::decrement_active_shipment_count(env, &shipment.sender);
-
-            crate::finalize_if_settled(env, &mut shipment);
-            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-release event with reason hash for audit trail
             events::emit_force_released(
@@ -409,22 +390,6 @@ pub fn execute_proposal_internal(env: &Env, proposal_id: u64) -> Result<(), Navi
             } else {
                 crate::apply_settlement_status(env, &mut shipment, ShipmentStatus::Cancelled)?;
             }
-
-            let old_status = shipment.status.clone();
-            shipment.status = ShipmentStatus::Cancelled;
-            shipment.updated_at = env.ledger().timestamp();
-            shipment.integration_nonce = shipment.integration_nonce.saturating_add(1);
-
-            if old_status == ShipmentStatus::Disputed {
-                storage::clear_escrow_freeze_reason(env, shipment_id);
-            }
-
-            storage::decrement_status_count(env, &old_status);
-            storage::increment_status_count(env, &shipment.status);
-            storage::decrement_active_shipment_count(env, &shipment.sender);
-
-            crate::finalize_if_settled(env, &mut shipment);
-            crate::persist_shipment(env, &shipment)?;
 
             // Emit the dedicated force-refund event with reason hash for audit trail
             events::emit_force_refunded(

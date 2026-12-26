@@ -61,8 +61,6 @@ pub struct AuditLogEntry {
     pub actor: Address,
     /// Target of the action (user whose role changed)
     pub target: Address,
-    /// Role affected by the action (when applicable)
-    pub target_role: Option<Role>,
     /// Timestamp of the event
     pub timestamp: u64,
     /// Role involved in the action, when the entry records a role change.
@@ -97,7 +95,6 @@ pub fn log_role_assigned(
         event_type: AuditEventType::RoleAssigned,
         actor: admin.clone(),
         target: target.clone(),
-        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -133,7 +130,6 @@ pub fn log_role_revoked(
         event_type: AuditEventType::RoleRevoked,
         actor: admin.clone(),
         target: target.clone(),
-        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -169,7 +165,6 @@ pub fn log_role_suspended(
         event_type: AuditEventType::RoleSuspended,
         actor: admin.clone(),
         target: target.clone(),
-        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -205,7 +200,6 @@ pub fn log_role_reactivated(
         event_type: AuditEventType::RoleReactivated,
         actor: admin.clone(),
         target: target.clone(),
-        target_role: Some(role.clone()),
         timestamp,
         role: role.clone(),
     };
@@ -260,6 +254,7 @@ pub fn log_admin_transferred(
 pub fn complete_admin_transfer(env: &Env, new_admin: &Address) -> Result<(), NavinError> {
     let old_admin = crate::storage::get_admin(env);
 
+    crate::storage::swap_admin_in_multisig_list(env, &old_admin, new_admin);
     crate::storage::set_admin(env, new_admin);
     crate::storage::set_company_role(env, new_admin);
     crate::storage::clear_proposed_admin(env);
@@ -663,11 +658,12 @@ pub fn cleanup_audit_logs(
     // mirror the deletion and keep their off-chain logs in sync.
     if removed_count > 0 {
         let cleanup_entry = AuditLogEntry {
-            entry_id: get_audit_entry_count(env),
+            entry_id: u64::from(get_audit_entry_count(env)),
             event_type: AuditEventType::AuditCleanup,
             actor: admin.clone(),
             target: admin.clone(),
             timestamp: env.ledger().timestamp(),
+            role: Role::Unassigned,
         };
         emit_audit_event(env, &cleanup_entry);
     }
@@ -678,6 +674,21 @@ pub fn cleanup_audit_logs(
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal helpers
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Extend the TTL of an audit persistent key using the configured shipment
+/// TTL threshold/extension. Shared with the circuit breaker so both modules
+/// use the same TTL policy for their persistent keys.
+pub(crate) fn extend_audit_key_ttl<K>(env: &Env, key: &K)
+where
+    K: soroban_sdk::IntoVal<Env, soroban_sdk::Val>,
+{
+    let cfg = crate::config::get_config(env);
+    env.storage().persistent().extend_ttl(
+        key,
+        cfg.shipment_ttl_threshold,
+        cfg.shipment_ttl_extension,
+    );
+}
 
 /// Maximum allowed audit log entries in persistent storage before rejection.
 /// Global cap with per-company whitelist caps reserving room for admin actions.
@@ -743,9 +754,7 @@ pub(crate) fn get_audit_entry_id_limit(env: &Env) -> u64 {
 fn increment_audit_entry_count(env: &Env, entry_id: u64) {
     let count = get_audit_entry_count(env);
     let live_key = AuditKey::LiveEntryAt(count);
-    env.storage()
-        .persistent()
-        .set(&live_key, &entry_id);
+    env.storage().persistent().set(&live_key, &entry_id);
     extend_audit_key_ttl(env, &live_key);
     env.storage()
         .persistent()
@@ -819,24 +828,14 @@ fn emit_audit_event(env: &Env, entry: &AuditLogEntry) {
         AuditEventType::AuditCleanup => crate::event_topics::AUDIT_CLEANUP,
     };
 
-    // Serialize target_role to a symbol for the event payload (None => "None")
-    let role_symbol = entry.target_role.as_ref().map(|r| match r {
-        Role::Company => soroban_sdk::Symbol::new(env, "Company"),
-        Role::Carrier => soroban_sdk::Symbol::new(env, "Carrier"),
-        Role::Guardian => soroban_sdk::Symbol::new(env, "Guardian"),
-        Role::Operator => soroban_sdk::Symbol::new(env, "Operator"),
-        Role::Unassigned => soroban_sdk::Symbol::new(env, "Unassigned"),
-    });
-
     env.events().publish(
         (soroban_sdk::Symbol::new(env, event_type),),
         (
             entry.entry_id,
             entry.actor.clone(),
             entry.target.clone(),
-            role_symbol,
-            entry.timestamp,
             entry.role.clone(),
+            entry.timestamp,
         ),
     );
 }

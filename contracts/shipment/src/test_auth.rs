@@ -1169,9 +1169,7 @@ fn test_whitespace_only_symbol_empty_returns_invalid_symbol() {
     let cid = client.address.clone();
 
     let empty = Symbol::new(&env, "");
-    let result = env.as_contract(&cid, || {
-        crate::validation::validate_symbol(&env, &empty)
-    });
+    let result = env.as_contract(&cid, || crate::validation::validate_symbol(&env, &empty));
 
     assert_eq!(
         result,
@@ -1187,9 +1185,7 @@ fn test_valid_symbol_passes_whitespace_rejection_helper() {
     let cid = client.address.clone();
 
     let valid = Symbol::new(&env, "carrier");
-    let result = env.as_contract(&cid, || {
-        crate::validation::validate_symbol(&env, &valid)
-    });
+    let result = env.as_contract(&cid, || crate::validation::validate_symbol(&env, &valid));
 
     assert_eq!(result, Ok(()));
 }

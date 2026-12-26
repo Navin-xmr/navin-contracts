@@ -384,7 +384,7 @@ pub fn record_transfer_failure(env: &Env, config: &CircuitBreakerConfig) {
 
     // Emit circuit breaker event if state changed to Open
     if breaker.state == CircuitBreakerState::Open {
-        crate::events::emit_circuit_breaker_opened(env, breaker.failure_count);
+        emit_breaker_opened_event(env, breaker.failure_count);
     }
 
     // Persist updated breaker state
@@ -455,7 +455,7 @@ pub fn manual_reset(env: &Env, admin: &Address) -> Result<(), NavinError> {
     extend_breaker_key_ttl(env, &breaker_key);
 
     // Emit reset event
-    crate::events::emit_circuit_breaker_reset(env, admin);
+    emit_breaker_reset_event(env, admin);
 
     Ok(())
 }
@@ -1079,6 +1079,7 @@ mod reset_integration_tests {
                 failure_count: 5,
                 opened_at: env.ledger().timestamp(),
                 half_open_requests: 0,
+                opened_by: None,
             };
             env.storage()
                 .persistent()

@@ -476,7 +476,6 @@ fn test_extend_shipment_ttl_works_for_live_and_archived_shipments() {
     assert_eq!(expired, Err(Ok(NavinError::ShipmentNotFound)));
 }
 
-
 #[test]
 fn test_extend_shipment_ttl_renews_dispute_evidence() {
     let (env, client, _admin, _token) = setup_initialized_shipment_env();

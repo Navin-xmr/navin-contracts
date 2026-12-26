@@ -1,11 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::{test_utils, NavinError, NavinShipment, NavinShipmentClient, ShipmentStatus};
-    use soroban_sdk::{
-        contract, contractimpl,
-        testutils::Address as _,
-        Address, BytesN, Env, Vec,
-    };
+    use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, BytesN, Env, Vec};
 
     #[contract]
     struct MockToken;
@@ -27,7 +23,12 @@ mod tests {
         (env, client, admin)
     }
 
-    fn create(env: &Env, client: &NavinShipmentClient<'static>, admin: &Address, seed: u8) -> (Address, u64) {
+    fn create(
+        env: &Env,
+        client: &NavinShipmentClient<'static>,
+        admin: &Address,
+        seed: u8,
+    ) -> (Address, u64) {
         let company = Address::generate(env);
         let receiver = Address::generate(env);
         let carrier = Address::generate(env);
@@ -56,13 +57,20 @@ mod tests {
             let hash = BytesN::from_array(&env, &[2u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
 
         client.add_shipment_dependency(&company, &a, &b);
 
         env.as_contract(&client.address, || {
-            let deps = crate::storage::get_shipment_dependents(&env, a);
+            let deps = crate::storage::get_shipment_prerequisites(&env, a);
             assert_eq!(deps.len(), 1);
             assert_eq!(deps.get(0).unwrap(), b);
         });
@@ -78,7 +86,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[11u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
 
         client.add_shipment_dependency(&company, &a, &b);
@@ -86,7 +101,7 @@ mod tests {
         assert_eq!(res, Err(Ok(NavinError::DuplicateDependency)));
 
         env.as_contract(&client.address, || {
-            let deps = crate::storage::get_shipment_dependents(&env, a);
+            let deps = crate::storage::get_shipment_prerequisites(&env, a);
             assert_eq!(deps.len(), 1);
         });
     }
@@ -102,7 +117,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[100 + i; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            let prereq = client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000));
+            let prereq = client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            );
             client.add_shipment_dependency(&company, &dependent, &prereq);
         }
 
@@ -111,13 +133,20 @@ mod tests {
         let hash = BytesN::from_array(&env, &[200u8; 32]);
         client.add_carrier(&admin, &carrier);
         crate::test_utils::allow_carrier(&client, &company, &carrier);
-        let extra = client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000));
+        let extra = client.create_shipment(
+            &company,
+            &receiver,
+            &carrier,
+            &hash,
+            &Vec::new(&env),
+            &(env.ledger().timestamp() + 10_000),
+        );
 
         let res = client.try_add_shipment_dependency(&company, &dependent, &extra);
         assert_eq!(res, Err(Ok(NavinError::DependencyLimitExceeded)));
 
         env.as_contract(&client.address, || {
-            let deps = crate::storage::get_shipment_dependents(&env, dependent);
+            let deps = crate::storage::get_shipment_prerequisites(&env, dependent);
             assert_eq!(deps.len(), 10);
         });
     }
@@ -132,7 +161,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[31u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
 
         client.add_shipment_dependency(&company, &a, &b);
@@ -150,7 +186,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[41u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
         let c = {
             let receiver = Address::generate(&env);
@@ -158,7 +201,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[42u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
 
         client.add_shipment_dependency(&company, &a, &b); // a depends on b
@@ -177,7 +227,14 @@ mod tests {
             let hash = BytesN::from_array(&env, &[51u8; 32]);
             client.add_carrier(&admin, &carrier);
             crate::test_utils::allow_carrier(&client, &company, &carrier);
-            client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(&env), &(env.ledger().timestamp() + 10_000))
+            client.create_shipment(
+                &company,
+                &receiver,
+                &carrier,
+                &hash,
+                &Vec::new(&env),
+                &(env.ledger().timestamp() + 10_000),
+            )
         };
 
         // Move dependent out of Created.

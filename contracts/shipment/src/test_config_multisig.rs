@@ -29,6 +29,7 @@ fn test_get_circuit_breaker_status_open() {
             failure_count: 5,
             opened_at,
             half_open_requests: 0,
+            opened_by: None,
         };
         env.storage()
             .persistent()
@@ -54,6 +55,7 @@ fn test_get_circuit_breaker_status_half_open() {
             failure_count: 5,
             opened_at: env.ledger().timestamp(),
             half_open_requests: 1,
+            opened_by: None,
         };
         env.storage()
             .persistent()

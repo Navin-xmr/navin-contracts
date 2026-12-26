@@ -461,7 +461,11 @@ mod tests {
         // Just inside the default 24h warning window.
         test_utils::set_ledger_time(&env, deadline - cfg.deadline_warning_seconds);
         client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA1u8; 32]));
-        assert_eq!(env.events().all().len(), 2, "sender and carrier must be warned");
+        assert_eq!(
+            env.events().all().len(),
+            2,
+            "sender and carrier must be warned"
+        );
     }
 
     /// Changing grace does not change when the warning fires, and changing the
@@ -482,12 +486,20 @@ mod tests {
         test_utils::set_ledger_time(&env, deadline - 200);
         env.events().all();
         client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
-        assert_eq!(env.events().all().len(), 0, "grace must not trigger warning");
+        assert_eq!(
+            env.events().all().len(),
+            0,
+            "grace must not trigger warning"
+        );
 
         // Inside warning window: warning fires.
         test_utils::set_ledger_time(&env, deadline - 50);
         client.check_deadline_warning(&id, &BytesN::from_array(&env, &[0xA2u8; 32]));
-        assert_eq!(env.events().all().len(), 2, "warning window must trigger warning");
+        assert_eq!(
+            env.events().all().len(),
+            2,
+            "warning window must trigger warning"
+        );
 
         // Expiry still uses grace (500), not warning window (100).
         let id2 = create_with_deadline(&env, &client, &admin, 0xA3, deadline);
@@ -592,7 +604,7 @@ mod tests {
 
         let shipment = client.get_shipment(&id);
         assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
-        assert_eq!(shipment.finalized, true);
+        assert!(shipment.finalized);
         assert_eq!(shipment.escrow_amount, 0);
 
         // Advance past the deadline.
@@ -608,7 +620,7 @@ mod tests {
         // Status, finalized flag and escrow must be unchanged by the failed call.
         let shipment = client.get_shipment(&id);
         assert_eq!(shipment.status, ShipmentStatus::PartiallyRefunded);
-        assert_eq!(shipment.finalized, true);
+        assert!(shipment.finalized);
         assert_eq!(shipment.escrow_amount, 0);
     }
 

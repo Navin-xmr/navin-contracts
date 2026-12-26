@@ -4,6 +4,7 @@
 #![cfg(test)]
 
 use super::test_helpers::*;
+use soroban_sdk::testutils::Ledger as _;
 
 #[test]
 fn test_all_getters_read_archived_shipment() {

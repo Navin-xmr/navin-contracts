@@ -77,7 +77,7 @@ mod tests {
 
         let start = env.ledger().timestamp();
         client.pause(&admin);
-        test_utils::set_ledger_time(&env, start + 10);
+        crate::test_utils::set_ledger_time(&env, start + 10);
         client.pause(&admin);
 
         assert_eq!(
@@ -88,7 +88,7 @@ mod tests {
             "a repeated pause must not reset the original pause start"
         );
 
-        test_utils::set_ledger_time(&env, start + 20);
+        crate::test_utils::set_ledger_time(&env, start + 20);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(
@@ -98,7 +98,7 @@ mod tests {
             20
         );
 
-        test_utils::set_ledger_time(&env, start + 30);
+        crate::test_utils::set_ledger_time(&env, start + 30);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(
@@ -110,7 +110,7 @@ mod tests {
         );
 
         client.pause(&admin);
-        test_utils::set_ledger_time(&env, start + 40);
+        crate::test_utils::set_ledger_time(&env, start + 40);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(

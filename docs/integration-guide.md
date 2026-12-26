@@ -1333,7 +1333,7 @@ Every contract invocation that fails returns a Soroban `ContractError` whose num
 
 ### Quick Reference Table
 
-This table contains all 77 error codes exposed by the shipment contract. Codes marked **(reserved)** are never returned; they are preserved to prevent client misinterpretation if the contract is updated. For the authoritative mapping with descriptions, see [`contracts/shipment/src/error_map.rs`](../contracts/shipment/src/error_map.rs).
+This table contains all 81 error codes exposed by the shipment contract. Codes marked **(reserved)** are never returned; they are preserved to prevent client misinterpretation if the contract is updated. For the authoritative mapping with descriptions, see [`contracts/shipment/src/error_map.rs`](../contracts/shipment/src/error_map.rs).
 
 | Code | Variant                        | Category      | Retry                 |
 | ---- | ------------------------------ | ------------- | --------------------- |
@@ -1417,6 +1417,10 @@ This table contains all 77 error codes exposed by the shipment contract. Codes m
 | 78   | `NftConfigurationFailed`       | InvalidState  | NoRetry               |
 | 79   | `SettlementNotFound`           | NotFound      | NoRetry               |
 | 80   | `ProposalCancelled`            | InvalidState  | NoRetry               |
+| 81   | `DependencyLimitExceeded`      | LimitExceeded | NoRetry               |
+| 82   | `DuplicateDependency`          | InvalidInput  | NoRetry               |
+| 83   | `DependencyNotDelivered`       | InvalidState  | RetryAfterStateChange |
+| 84   | `GeofenceLimitExceeded`        | LimitExceeded | NoRetry               |
 
 ### On-Chain Error Lookup
 

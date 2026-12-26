@@ -310,6 +310,24 @@ pub enum PauseKey {
     ShipmentPausedSecondsAtCreation(u64),
 }
 
+/// Storage keys for per-shipment geofence event tracking (issue #1354).
+///
+/// Kept separate from [`DataKey`] because `DataKey` is already at the
+/// `#[contracttype]` case limit (see [`DisputeKey`], [`SettlementKey`],
+/// [`StatusHashKey`], and [`DeliveryProofKey`]).
+#[contracttype(export = false)]
+pub enum GeofenceKey {
+    /// Counter for geofence events emitted for a shipment.
+    GeofenceEventCount(u64),
+}
+
+/// Maximum number of geofence events allowed per shipment (issue #1354).
+///
+/// Matches the default per-shipment cap used by sibling event guards
+/// (`max_milestones_per_shipment`, `max_breaches_per_shipment`) while avoiding
+/// a layout change to on-chain [`crate::config::ContractConfig`] storage.
+pub const MAX_GEOFENCE_EVENTS_PER_SHIPMENT: u32 = 255;
+
 /// Maximum number of partial-delivery proof hashes kept per shipment (issue #1268).
 ///
 /// Each partial confirmation releases at least 1% of the total escrow and the
@@ -895,7 +913,7 @@ pub struct Proposal {
     /// Whether the proposal was created with `propose_action_with_salt`.
     ///
     /// Signers use this to pick the matching digest helper: a salted proposal
-    /// is verified with `compute_proposal_digest_with_salt`, an unsalted one
+    /// is verified with `compute_salted_proposal_digest`, an unsalted one
     /// with `compute_proposal_digest`.
     pub salted: bool,
 }

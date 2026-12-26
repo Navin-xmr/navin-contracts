@@ -1400,6 +1400,29 @@ pub fn set_admin_list(env: &Env, admins: &soroban_sdk::Vec<Address>) {
     env.storage().instance().set(&DataKey::AdminList, admins);
 }
 
+/// Replace `old_admin` with `new_admin` in the multisig admin list, so an
+/// admin transfer cannot leave the outgoing admin holding a multisig seat.
+/// No-op when multisig is not initialized or `old_admin` is not a member.
+pub fn swap_admin_in_multisig_list(env: &Env, old_admin: &Address, new_admin: &Address) {
+    let Some(admins) = get_admin_list(env) else {
+        return;
+    };
+    if !admins.contains(old_admin) {
+        return;
+    }
+    let mut updated = Vec::new(env);
+    for a in admins.iter() {
+        if &a == old_admin {
+            if !updated.contains(new_admin) {
+                updated.push_back(new_admin.clone());
+            }
+        } else {
+            updated.push_back(a);
+        }
+    }
+    set_admin_list(env, &updated);
+}
+
 /// Get the multi-sig threshold (number of approvals required).
 ///
 /// # Arguments
@@ -2149,16 +2172,13 @@ pub fn try_increment_global_event_count(env: &Env) -> Result<u64, NavinError> {
     Ok(next)
 }
 
-// ============= Per-Shipment Cleanup Helpers =============
-
-// ============= Milestone Event Counter Storage Functions =============
-
 // ============= Idempotency Window Storage Functions =============
 
 /// Returns true if the action hash is already within an active idempotency window.
 pub fn has_idempotency_window(env: &Env, action_hash: &BytesN<32>) -> bool {
     let key = DataKey::IdempotencyWindow(action_hash.clone());
-    let expires_at: Option<u64> = env.storage().temporary().try_get(&key).ok().flatten();
+    let raw: Option<Val> = env.storage().temporary().get(&key);
+    let expires_at = raw.and_then(|v| u64::try_from_val(env, &v).ok());
     match expires_at {
         Some(expires_at) => env.ledger().timestamp() <= expires_at,
         // Missing entry, or legacy undecodable entry: not an active window.
@@ -3169,7 +3189,7 @@ mod tests {
         for (_, _, data) in env.events().all().iter() {
             let (_, _, _, counter, key): (Address, Address, u32, u64, BytesN<32>) =
                 TryFromVal::try_from_val(&env, &data).unwrap();
-            assert!(!counters.contains(&counter), "duplicate event counter");
+            assert!(!counters.contains(counter), "duplicate event counter");
             assert!(!keys.contains(&key), "duplicate idempotency key");
             counters.push_back(counter);
             keys.push_back(key);
@@ -3308,9 +3328,7 @@ pub fn append_evidence(
     // Store the evidence record (hash, submitter, timestamp) at the next index.
     let index = total_count;
     let evidence_key = DisputeKey::Evidence(shipment_id, index);
-    env.storage()
-        .persistent()
-        .set(&evidence_key, evidence_hash);
+    env.storage().persistent().set(&evidence_key, evidence_hash);
     if env.storage().persistent().has(&evidence_key) {
         env.storage()
             .persistent()
