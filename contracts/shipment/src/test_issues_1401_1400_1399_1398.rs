@@ -79,6 +79,32 @@ fn test_trip_circuit_breaker_names_admin() {
     // (failure_count, timestamp, admin)
     let event_admin: Address = vals.get(2).unwrap().try_into_val(&env).unwrap();
     assert_eq!(event_admin, admin, "trip event must name the calling admin");
+
+    let tracker: crate::circuit_breaker::CircuitBreakerTracker =
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get(&crate::types::DataKey::CircuitBreakerState)
+                .unwrap()
+        });
+    assert_eq!(
+        tracker.opened_by,
+        Some(admin.clone()),
+        "breaker state must record the tripping admin"
+    );
+
+    client.reset_circuit_breaker(&admin);
+    let tracker: crate::circuit_breaker::CircuitBreakerTracker =
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get(&crate::types::DataKey::CircuitBreakerState)
+                .unwrap()
+        });
+    assert_eq!(
+        tracker.opened_by, None,
+        "reset must clear the tripping admin"
+    );
 }
 
 #[test]

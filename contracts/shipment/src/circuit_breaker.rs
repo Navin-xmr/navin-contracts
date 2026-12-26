@@ -415,6 +415,7 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
+    breaker.opened_by = Some(admin.clone());
     let trip_key = DataKey::ManualCircuitBreakerTrip;
     env.storage().persistent().set(&trip_key, &true);
     extend_breaker_key_ttl(env, &trip_key);
