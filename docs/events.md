@@ -631,8 +631,8 @@ Emitted when escrow is frozen due to a dispute or other safety mechanism.
 | --- | ------------- | -------------------- | --------------------------------------------- |
 | 1   | `shipment_id` | `u64`                | Shipment whose escrow was frozen              |
 | 2   | `reason`      | `EscrowFreezeReason` | Reason code (e.g., `DisputeRaised`)           |
-| 3   | `timestamp`   | `u64`                | Ledger timestamp (Unix seconds) at freeze     |
-| 4   | `actor`       | `Address`            | Address that triggered the freeze (if manual) |
+| 3   | `actor`       | `Address`            | Address that triggered the freeze             |
+| 4   | `timestamp`   | `u64`                | Ledger timestamp (Unix seconds) at freeze     |
 
 **Backend action:** Lock down the shipment; prevent further escrow operations until resolved.
 

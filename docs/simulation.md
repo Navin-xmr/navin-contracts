@@ -287,7 +287,8 @@ stellar contract invoke \
 | `create_shipment` | Company | `sender`, `receiver`, `carrier`, `data_hash`, `payment_milestones`, `deadline` |
 | `update_status` | Carrier | `caller`, `shipment_id`, `new_status`, `data_hash` |
 | `deposit_escrow` | Company | `from`, `shipment_id`, `amount` |
-| `release_escrow` | Carrier | `caller`, `shipment_id` |
+| `confirm_delivery` | Receiver | `receiver`, `shipment_id`, `confirmation_hash` (releases remaining escrow) |
+| `release_escrow` | Receiver / Admin | `caller`, `shipment_id` (only for escrow left on records from older contract versions) |
 | `raise_dispute` | Sender / Receiver / Carrier | `caller`, `shipment_id`, `reason_hash` |
 | `resolve_dispute` | Admin | `admin`, `shipment_id`, `resolution`, `reason_hash` |
 | `report_condition_breach` | Carrier (assigned) | `carrier`, `shipment_id`, `breach_type`, `severity`, `data_hash` |
