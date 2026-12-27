@@ -79,6 +79,32 @@ fn test_trip_circuit_breaker_names_admin() {
     // (failure_count, timestamp, admin)
     let event_admin: Address = vals.get(2).unwrap().try_into_val(&env).unwrap();
     assert_eq!(event_admin, admin, "trip event must name the calling admin");
+
+    let tracker: crate::circuit_breaker::CircuitBreakerTracker =
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get(&crate::types::DataKey::CircuitBreakerState)
+                .unwrap()
+        });
+    assert_eq!(
+        tracker.opened_by,
+        Some(admin.clone()),
+        "breaker state must record the tripping admin"
+    );
+
+    client.reset_circuit_breaker(&admin);
+    let tracker: crate::circuit_breaker::CircuitBreakerTracker =
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get(&crate::types::DataKey::CircuitBreakerState)
+                .unwrap()
+        });
+    assert_eq!(
+        tracker.opened_by, None,
+        "reset must clear the tripping admin"
+    );
 }
 
 #[test]
@@ -86,18 +112,22 @@ fn test_rejected_trip_emits_nothing() {
     let (env, client, _admin) = setup();
     let stranger = Address::generate(&env);
 
-    let err = client.try_trip_circuit_breaker(&stranger).unwrap_err().unwrap();
+    let err = client
+        .try_trip_circuit_breaker(&stranger)
+        .unwrap_err()
+        .unwrap();
     assert_eq!(err, crate::NavinError::Unauthorized);
 
-    let opened = env
-        .events()
-        .all()
-        .into_iter()
-        .any(|(_c, topic, _data)| {
-            topic.get(0).and_then(|v| Symbol::try_from_val(&env, &v).ok())
-                == Some(Symbol::new(&env, "circuit_breaker_opened"))
-        });
-    assert!(!opened, "a rejected trip must emit no circuit_breaker_opened event");
+    let opened = env.events().all().into_iter().any(|(_c, topic, _data)| {
+        topic
+            .get(0)
+            .and_then(|v| Symbol::try_from_val(&env, &v).ok())
+            == Some(Symbol::new(&env, "circuit_breaker_opened"))
+    });
+    assert!(
+        !opened,
+        "a rejected trip must emit no circuit_breaker_opened event"
+    );
 }
 
 #[test]
@@ -107,13 +137,15 @@ fn test_set_circuit_breaker_config_names_admin() {
 
     client.set_circuit_breaker_config(&admin, &CircuitBreakerPreset::Strict);
 
-    let payload = find_event(&env, "config_updated")
-        .expect("config_updated event not emitted");
+    let payload = find_event(&env, "config_updated").expect("config_updated event not emitted");
 
     let vals: soroban_sdk::Vec<soroban_sdk::Val> =
         soroban_sdk::Vec::<soroban_sdk::Val>::try_from_val(&env, &payload).unwrap();
     let event_admin: Address = vals.get(0).unwrap().try_into_val(&env).unwrap();
-    assert_eq!(event_admin, admin, "config event must name the calling admin");
+    assert_eq!(
+        event_admin, admin,
+        "config event must name the calling admin"
+    );
 }
 
 // ── #1400: audit entries name the affected role ───────────────────────
@@ -130,10 +162,11 @@ fn test_suspend_role_names_role_for_multi_role_address() {
     client.suspend_role(&admin, &target, &Role::Carrier);
 
     let entries = client.query_audit_history_for_target(&target);
-    let entry = entries.iter().last().unwrap();
+    let entry = entries.last().unwrap();
     assert_eq!(entry.event_type, AuditEventType::RoleSuspended);
     assert_eq!(
-        entry.role, Role::Carrier,
+        entry.role,
+        Role::Carrier,
         "suspended entry must name Carrier"
     );
 }
@@ -187,8 +220,7 @@ fn test_audit_entry_reads_without_panic() {
     env.as_contract(&env.register(NavinShipment, ()), || {
         crate::storage::set_admin(&env, &admin);
         let target = Address::generate(&env);
-        let _id =
-            crate::audit::log_role_assigned(&env, &admin, &target, &Role::Company).unwrap();
+        let _id = crate::audit::log_role_assigned(&env, &admin, &target, &Role::Company).unwrap();
         let entries = crate::audit::query_audit_history_for_target(&env, &target, 0, 10);
         assert_eq!(entries.len(), 1);
         assert_eq!(
@@ -250,12 +282,7 @@ fn test_health_check_flags_overdue_at_checkpoint() {
 fn test_health_check_flags_overdue_partially_delivered() {
     let (env, client, admin) = setup();
     env.mock_all_auths();
-    let id = overdue_shipment(
-        &env,
-        &client,
-        &admin,
-        ShipmentStatus::PartiallyDelivered,
-    );
+    let id = overdue_shipment(&env, &client, &admin, ShipmentStatus::PartiallyDelivered);
     let health = env.as_contract(&client.address, || {
         crate::diagnostics::run_system_health_check(&env)
     });
@@ -309,8 +336,8 @@ fn find_event(env: &Env, topic: &str) -> Option<soroban_sdk::Vec<soroban_sdk::Va
 }
 
 fn eta_status(env: &Env) -> ShipmentStatus {
-    let payload = find_event(env, event_topics::ETA_UPDATED)
-        .expect("eta_updated event not emitted");
+    let payload =
+        find_event(env, event_topics::ETA_UPDATED).expect("eta_updated event not emitted");
     let vals: soroban_sdk::Vec<soroban_sdk::Val> =
         soroban_sdk::Vec::<soroban_sdk::Val>::try_from_val(env, &payload).unwrap();
     vals.get(1).unwrap().try_into_val(env).unwrap()
@@ -322,7 +349,12 @@ fn test_update_eta_reports_real_status_on_created() {
     env.mock_all_auths();
     let (_company, carrier, _receiver, id) = make_shipment(&env, &client, &admin);
     let new_eta = env.ledger().timestamp() + 7200;
-    client.update_eta(&carrier, &id, &new_eta, &BytesN::from_array(&env, &[4u8; 32]));
+    client.update_eta(
+        &carrier,
+        &id,
+        &new_eta,
+        &BytesN::from_array(&env, &[4u8; 32]),
+    );
 
     assert_eq!(
         eta_status(&env),
@@ -342,13 +374,14 @@ fn test_update_eta_reports_real_status_on_disputed() {
         &ShipmentStatus::InTransit,
         &BytesN::from_array(&env, &[5u8; 32]),
     );
-    client.raise_dispute(
-        &company,
-        &id,
-        &BytesN::from_array(&env, &[6u8; 32]),
-    );
+    client.raise_dispute(&company, &id, &BytesN::from_array(&env, &[6u8; 32]));
     let new_eta = env.ledger().timestamp() + 7200;
-    client.update_eta(&carrier, &id, &new_eta, &BytesN::from_array(&env, &[7u8; 32]));
+    client.update_eta(
+        &carrier,
+        &id,
+        &new_eta,
+        &BytesN::from_array(&env, &[7u8; 32]),
+    );
 
     assert_eq!(
         eta_status(&env),
@@ -369,7 +402,12 @@ fn test_eta_updated_intransit_unchanged() {
         &BytesN::from_array(&env, &[9u8; 32]),
     );
     let new_eta = env.ledger().timestamp() + 7200;
-    client.update_eta(&carrier, &id, &new_eta, &BytesN::from_array(&env, &[10u8; 32]));
+    client.update_eta(
+        &carrier,
+        &id,
+        &new_eta,
+        &BytesN::from_array(&env, &[10u8; 32]),
+    );
 
     assert_eq!(
         eta_status(&env),

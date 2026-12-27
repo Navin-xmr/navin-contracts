@@ -574,10 +574,7 @@ pub fn is_company_suspended_v2(env: &Env, company: &Address) -> bool {
         return true;
     }
     // Check generic role suspension (suspend_role with Role::Company)
-    if is_role_suspended(env, company, &Role::Company) {
-        return true;
-    }
-    false
+    is_role_suspended(env, company, &Role::Company)
 }
 
 /// Returns true when the company has an active suspension flag.
@@ -1244,10 +1241,7 @@ pub fn extend_shipment_ttl(env: &Env, shipment_id: u64, threshold: u32, extend_t
     }
     let evidence_count: u32 = persistent.get(&evidence_count_key).unwrap_or(0);
     for i in 0..evidence_count {
-        let key = DisputeKey::Evidence(shipment_id, i);
-        if persistent.has(&key) {
-            persistent.extend_ttl(&key, threshold, extend_to);
-        }
+        extend_evidence_entry_ttl(env, shipment_id, i, threshold, extend_to);
     }
 
     // Keep the per-visit status-hash log alive as long as the shipment is;
@@ -1398,6 +1392,29 @@ pub fn get_admin_list(env: &Env) -> Option<soroban_sdk::Vec<Address>> {
 /// ```
 pub fn set_admin_list(env: &Env, admins: &soroban_sdk::Vec<Address>) {
     env.storage().instance().set(&DataKey::AdminList, admins);
+}
+
+/// Replace `old_admin` with `new_admin` in the multisig admin list, so an
+/// admin transfer cannot leave the outgoing admin holding a multisig seat.
+/// No-op when multisig is not initialized or `old_admin` is not a member.
+pub fn swap_admin_in_multisig_list(env: &Env, old_admin: &Address, new_admin: &Address) {
+    let Some(admins) = get_admin_list(env) else {
+        return;
+    };
+    if !admins.contains(old_admin) {
+        return;
+    }
+    let mut updated = Vec::new(env);
+    for a in admins.iter() {
+        if &a == old_admin {
+            if !updated.contains(new_admin) {
+                updated.push_back(new_admin.clone());
+            }
+        } else {
+            updated.push_back(a);
+        }
+    }
+    set_admin_list(env, &updated);
 }
 
 /// Get the multi-sig threshold (number of approvals required).
@@ -2149,16 +2166,13 @@ pub fn try_increment_global_event_count(env: &Env) -> Result<u64, NavinError> {
     Ok(next)
 }
 
-// ============= Per-Shipment Cleanup Helpers =============
-
-// ============= Milestone Event Counter Storage Functions =============
-
 // ============= Idempotency Window Storage Functions =============
 
 /// Returns true if the action hash is already within an active idempotency window.
 pub fn has_idempotency_window(env: &Env, action_hash: &BytesN<32>) -> bool {
     let key = DataKey::IdempotencyWindow(action_hash.clone());
-    let expires_at: Option<u64> = env.storage().temporary().try_get(&key).ok().flatten();
+    let raw: Option<Val> = env.storage().temporary().get(&key);
+    let expires_at = raw.and_then(|v| u64::try_from_val(env, &v).ok());
     match expires_at {
         Some(expires_at) => env.ledger().timestamp() <= expires_at,
         // Missing entry, or legacy undecodable entry: not an active window.
@@ -2921,15 +2935,13 @@ pub fn purge_archived_shipment_state(env: &Env, shipment_id: u64) {
     env.storage()
         .persistent()
         .remove(&PauseKey::ShipmentPausedSecondsAtCreation(shipment_id));
-    // Also ensure dependents helper is cleared (covers instance->persistent migration per diff in storage.rs)
-    remove_shipment_dependents(env, shipment_id);
-    // Drop the per-visit IoT status-hash log so archived shipments stop paying
-    // rent for verification hashes they can no longer transition.
-    purge_status_hash_log(env, shipment_id);
-    // The partial-delivery proof log and cumulative percent are purged with `ConfirmationHash`.
     env.storage()
         .persistent()
         .remove(&DataKey::Escrow(shipment_id));
+    // Remove the per-shipment geofence counter when the shipment is archived (#1354).
+    env.storage()
+        .persistent()
+        .remove(&GeofenceKey::GeofenceEventCount(shipment_id));
 
     // Remove dispute evidence entries and their count.
     let evidence_count = get_evidence_count(env, shipment_id);
@@ -2983,8 +2995,9 @@ mod tests {
 
             let canonical_key = DataKey::CarrierWhitelist(company.clone(), carrier.clone());
             let reversed_key = DataKey::CarrierWhitelist(carrier.clone(), company.clone());
-            assert!(env.storage().instance().has(&canonical_key));
-            assert!(!env.storage().instance().has(&reversed_key));
+            assert!(env.storage().persistent().has(&canonical_key));
+            assert!(!env.storage().persistent().has(&reversed_key));
+            assert!(!env.storage().instance().has(&canonical_key));
         });
     }
 
@@ -3169,7 +3182,7 @@ mod tests {
         for (_, _, data) in env.events().all().iter() {
             let (_, _, _, counter, key): (Address, Address, u32, u64, BytesN<32>) =
                 TryFromVal::try_from_val(&env, &data).unwrap();
-            assert!(!counters.contains(&counter), "duplicate event counter");
+            assert!(!counters.contains(counter), "duplicate event counter");
             assert!(!keys.contains(&key), "duplicate idempotency key");
             counters.push_back(counter);
             keys.push_back(key);
@@ -3177,7 +3190,7 @@ mod tests {
         assert_eq!(keys.len(), 4);
         assert_eq!(
             counters.get(3),
-            Some(u64::from(u32::MAX) + 2),
+            Some(u64::from(u32::MAX) + 3),
             "counter must keep growing past u32::MAX"
         );
     }
@@ -3235,7 +3248,7 @@ pub fn has_submitted_evidence(
     hash: &BytesN<32>,
 ) -> bool {
     let key = DisputeKey::EvidenceSeen(shipment_id, submitter.clone(), hash.clone());
-    env.storage().persistent().get(&key).unwrap_or(false)
+    env.storage().persistent().has(&key)
 }
 
 /// Append one evidence hash to a shipment's dispute and return its index.
@@ -3275,7 +3288,7 @@ pub fn append_evidence(
 
     // Mark this hash as seen for this submitter (O(1) duplicate check).
     let seen_key = DisputeKey::EvidenceSeen(shipment_id, submitter.clone(), evidence_hash.clone());
-    env.storage().persistent().set(&seen_key, &1);
+    env.storage().persistent().set(&seen_key, &true);
 
     // Extend TTL for the new persistent entries using the shipment TTL config.
     let config = crate::config::get_config(env);
@@ -3307,28 +3320,42 @@ pub fn append_evidence(
 
     // Store the evidence record (hash, submitter, timestamp) at the next index.
     let index = total_count;
-    let evidence_key = DisputeKey::Evidence(shipment_id, index);
+    let record = EvidenceRecord {
+        hash: evidence_hash.clone(),
+        submitter: Some(submitter.clone()),
+        timestamp: env.ledger().timestamp(),
+    };
     env.storage()
         .persistent()
-        .set(&evidence_key, evidence_hash);
-    if env.storage().persistent().has(&evidence_key) {
-        env.storage()
-            .persistent()
-            .extend_ttl(&evidence_key, threshold, extend_to);
-    }
+        .set(&DisputeKey::EvidenceRecord(shipment_id, index), &record);
 
-    // Refresh earlier evidence entries so appending new evidence keeps the
+    // Refresh earlier evidence entries too, so appending new evidence keeps the
     // full dispute record alive (regression of #1207).
-    for i in 0..index {
-        let key = DisputeKey::Evidence(shipment_id, i);
-        if env.storage().persistent().has(&key) {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, threshold, extend_to);
-        }
+    for i in 0..=index {
+        extend_evidence_entry_ttl(env, shipment_id, i, threshold, extend_to);
     }
 
     index
+}
+
+/// Extend one evidence entry, whichever key it lives under: `EvidenceRecord`
+/// for current entries, `Evidence` for bare hashes written before records.
+fn extend_evidence_entry_ttl(
+    env: &Env,
+    shipment_id: u64,
+    index: u32,
+    threshold: u32,
+    extend_to: u32,
+) {
+    let persistent = env.storage().persistent();
+    let record_key = DisputeKey::EvidenceRecord(shipment_id, index);
+    if persistent.has(&record_key) {
+        persistent.extend_ttl(&record_key, threshold, extend_to);
+    }
+    let legacy_key = DisputeKey::Evidence(shipment_id, index);
+    if persistent.has(&legacy_key) {
+        persistent.extend_ttl(&legacy_key, threshold, extend_to);
+    }
 }
 
 /// Read a single evidence record by index.

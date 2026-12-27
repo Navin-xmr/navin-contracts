@@ -39,7 +39,7 @@ This repository contains Soroban smart contracts for the Navin platform:
 │   ├── shipment            # Core logistics and escrow contract
 │   │   ├── src             # Entry points plus the test_*.rs regression suites
 │   │   ├── tests           # Cross-contract integration tests
-│   │   ├── docs            # Contract-specific reference documents
+│   │   ├── test_wasms      # Prebuilt WASM fixture for the upgrade test
 │   │   └── Cargo.toml
 │   └── token               # Payment token contract
 │       ├── src
@@ -234,15 +234,6 @@ Security is paramount for Navin. If you discover a security vulnerability, pleas
 ## Community
 
 - [Telegram Group Chat](https://t.me/+3svwFsQME6k1YjI0)
-
-## Issues Resolved
-
-This release addresses the following issues:
-
-- #1401 — Report and comparison format compatibility
-- #1400 — PostgreSQL role bootstrap and least privilege documentation
-- #1399 — Stable artifact name in CI frontend job
-- #1398 — Deterministic repository link checking in CI
 
 ---
 

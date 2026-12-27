@@ -34,9 +34,9 @@ for the rest.
 
 | Key | Tier (Current) | Tier (Recommended) | Rationale |
 |-----|---------------|-------------------|-----------|
-| `CarrierWhitelist(company, carrier)` | Instance | ⚠️ **Persistent** | See note 1 |
-| `UserRole(address, role)` | Instance | ⚠️ **Persistent** | See note 2 |
-| `ActiveShipmentCount(company)` | Instance | ⚠️ **Persistent** | See note 3 |
+| `CarrierWhitelist(company, carrier)` | Persistent | ✅ Persistent (migrated) | See note 1 |
+| `UserRole(address, role)` | Persistent | ✅ Persistent (migrated) | See note 2 |
+| `ActiveShipmentCount(company)` | Persistent | ✅ Persistent (migrated) | See note 3 |
 | `LastStatusUpdate(id)` | Persistent | ⚠️ **Temporary** | See note 4 |
 | `EventCount(id)` | Persistent | ⚠️ **Temporary** | See note 5 |
 

@@ -117,7 +117,10 @@ client.deposit_escrow(&company, &shipment_id, &amount);
 
 ### Release escrow
 
-After delivery, the receiver (or admin) releases funds to the carrier:
+`confirm_delivery` (above) releases all remaining escrow to the carrier and
+finalizes the shipment, so no separate call is needed. `release_escrow` is
+only for a Delivered shipment that still holds escrow (e.g. one delivered
+before #1456); after `confirm_delivery` it returns `ShipmentFinalized`.
 
 ```rust
 client.release_escrow(&receiver, &shipment_id);

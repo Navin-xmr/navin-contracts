@@ -1,9 +1,14 @@
 # Soroban Budget Baseline Report
 
 Contract: **shipment**
-SDK version: **soroban-sdk 22.0.0**
-Captured: **2026-03-30**
-Baseline commit: `20252bfdcc07beee5d5739fdcb127971009024f3` (main)
+SDK version: **soroban-sdk 22.0.7**
+Captured: **2026-12-26**
+Baseline commit: `993ee9adbb2be614ca55c5d894c8af2101a493b3`
+
+> The benchmark module was unwired from the crate by a merge on 2026-10-02 (#933),
+> so these thresholds were not enforced between then and this re-baseline. Costs
+> grew 2-12x over that period (`create_shipments_batch` the most, from 1.7M to
+> 21.4M CPU for 10 items).
 
 > This report is tied to the commit hash above, not to any feature branch.
 > Regenerate and update both the date and commit hash whenever the baseline
@@ -38,19 +43,19 @@ Any operation that regresses by more than 20% for either CPU or memory fails the
 
 | Operation | CPU instructions | Memory bytes |
 |-----------|-----------------|--------------|
-| `initialize` | 88,650 | 9,505 |
-| `create_shipment` (single) | 283,674 | 41,465 |
-| `create_shipments_batch` (10 items) | 1,715,052 | 224,021 |
-| `update_status` (Created → InTransit) | 333,039 | 51,307 |
-| `deposit_escrow` | 298,576 | 46,942 |
-| `confirm_delivery` (InTransit → Delivered) | 454,009 | 69,924 |
-| `release_escrow` | 223,487 | 34,370 |
-| `refund_escrow` | 370,226 | 52,106 |
-| `raise_dispute` | 349,159 | 52,143 |
-| `resolve_dispute` (RefundToCompany) | 396,119 | 58,810 |
-| `record_milestone` (single) | 165,317 | 25,686 |
-| `cancel_shipment` | 314,479 | 46,016 |
-| `handoff_shipment` | 262,004 | 39,462 |
+| `initialize` | 252,177 | 23,007 |
+| `create_shipment` (single) | 1,937,515 | 208,507 |
+| `create_shipments_batch` (10 items) | 21,439,390 | 4,158,349 |
+| `update_status` (Created → InTransit) | 1,057,335 | 141,774 |
+| `deposit_escrow` | 1,671,055 | 221,195 |
+| `confirm_delivery` (InTransit → Delivered) | 1,147,373 | 138,632 |
+| `release_escrow` | 1,424,881 | 194,375 |
+| `refund_escrow` | 1,714,763 | 213,712 |
+| `raise_dispute` | 786,555 | 110,421 |
+| `resolve_dispute` (RefundToCompany) | 2,063,065 | 261,917 |
+| `record_milestone` (single) | 1,037,091 | 119,996 |
+| `cancel_shipment` | 956,202 | 111,689 |
+| `handoff_shipment` | 1,288,786 | 128,577 |
 
 ---
 

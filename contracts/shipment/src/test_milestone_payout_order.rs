@@ -38,6 +38,24 @@ fn data_hash(env: &Env, seed: u8) -> BytesN<32> {
     BytesN::from_array(env, &[seed; 32])
 }
 
+/// Mark milestone checkpoints as recorded, as `record_milestone` would have,
+/// so carrier-initiated releases pass the checkpoint gate added for #1188.
+fn mark_checkpoints_recorded(
+    env: &Env,
+    client: &NavinShipmentClient<'static>,
+    id: u64,
+    names: &[Symbol],
+) {
+    env.as_contract(&client.address, || {
+        for name in names {
+            env.storage().persistent().set(
+                &crate::types::MilestoneKey::CheckpointRecorded(id, name.clone()),
+                &true,
+            );
+        }
+    });
+}
+
 /// Build a shipment with three sequential milestones (alpha 40 %, beta 35 %, gamma 25 %)
 /// and an escrow deposit. Returns (shipment_id, company, carrier).
 fn create_milestone_shipment(
@@ -76,21 +94,17 @@ fn create_milestone_shipment(
         let mut s = crate::storage::get_shipment(env, id).unwrap();
         s.status = ShipmentStatus::InTransit;
         crate::storage::set_shipment(env, &s);
-
-        // Mark each milestone's checkpoint as recorded, as `record_milestone`
-        // would have, so carrier-initiated releases pass the checkpoint gate
-        // added for issue #1188.
-        for sym in [
+    });
+    mark_checkpoints_recorded(
+        env,
+        client,
+        id,
+        &[
             symbol_short!("alpha"),
             symbol_short!("beta"),
             symbol_short!("gamma"),
-        ] {
-            env.storage().persistent().set(
-                &crate::types::MilestoneKey::CheckpointRecorded(id, sym),
-                &true,
-            );
-        }
-    });
+        ],
+    );
 
     (id, company, carrier)
 }
@@ -273,6 +287,7 @@ fn test_single_milestone_full_release() {
         s.status = ShipmentStatus::InTransit;
         crate::storage::set_shipment(&env, &s);
     });
+    mark_checkpoints_recorded(&env, &client, id, &[symbol_short!("done")]);
 
     client.release_milestone_payment(&carrier, &id, &symbol_short!("done"));
     assert_eq!(client.get_shipment(&id).escrow_amount, 0);
@@ -312,6 +327,12 @@ fn test_two_milestone_order_enforced() {
         s.status = ShipmentStatus::InTransit;
         crate::storage::set_shipment(&env, &s);
     });
+    mark_checkpoints_recorded(
+        &env,
+        &client,
+        id,
+        &[symbol_short!("first"), symbol_short!("second")],
+    );
 
     // second before first must fail
     let result = client.try_release_milestone_payment(&carrier, &id, &symbol_short!("second"));

@@ -307,16 +307,15 @@ fn fuzz_escrow_release_never_exceeds_balance() {
         let amount = ((seed % 999_999) + 1) as i128;
         client.deposit_escrow(&company, &id, &amount);
 
-        // Advance to Delivered status
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h1 = hash_from_seed(&env, seed.wrapping_add(1));
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(2));
-        client.confirm_delivery(&receiver, &id, &h2);
-
         let before_balance = client.get_escrow_balance(&id);
-        client.release_escrow(&receiver, &id);
+        assert_eq!(before_balance, amount);
+        // confirm_delivery releases the remaining escrow to the carrier.
+        client.confirm_delivery(&receiver, &id, &h2);
         let after_balance = client.get_escrow_balance(&id);
 
         // Property: after release, balance is 0 (all released to carrier)
@@ -376,15 +375,15 @@ fn fuzz_escrow_double_release_fails() {
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(11));
+        // First release happens inside confirm_delivery — must succeed
         client.confirm_delivery(&receiver, &id, &h2);
+        assert_eq!(client.get_escrow_balance(&id), 0);
 
-        // First release — must succeed
-        client.release_escrow(&receiver, &id);
-
-        // Property: second release must fail (shipment finalized or escrow empty)
+        // Property: a second release must fail because the shipment is finalized
         let result = client.try_release_escrow(&receiver, &id);
-        assert!(
-            result.is_err(),
+        assert_eq!(
+            result,
+            Err(Ok(crate::NavinError::ShipmentFinalized)),
             "Double release must fail for shipment {id}"
         );
     }
@@ -474,14 +473,13 @@ fn fuzz_escrow_invariant_amount_lte_total() {
             s.total_escrow
         );
 
-        // Advance to Delivered and release
+        // confirm_delivery releases the whole escrow to the carrier
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h1 = hash_from_seed(&env, seed.wrapping_add(20));
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(21));
         client.confirm_delivery(&receiver, &id, &h2);
-        client.release_escrow(&receiver, &id);
 
         // Check invariant after release
         let s = client.get_shipment(&id);

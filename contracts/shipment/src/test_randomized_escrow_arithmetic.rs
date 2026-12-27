@@ -228,14 +228,13 @@ fn fuzz_arithmetic_no_underflow() {
         let amount = ((seed % 999_999) + 1) as i128;
         client.deposit_escrow(&company, &id, &amount);
 
-        // Advance to Delivered and release
+        // confirm_delivery releases the whole escrow to the carrier.
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h1 = hash_from_seed(&env, seed.wrapping_add(1));
         client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed.wrapping_add(2));
         client.confirm_delivery(&receiver, &id, &h2);
-        client.release_escrow(&receiver, &id);
 
         // Property: balance never negative
         let balance = client.get_escrow_balance(&id);
@@ -415,10 +414,8 @@ fn test_exact_release_results_in_zero_not_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
+    // confirm_delivery releases exactly the escrowed amount.
     client.confirm_delivery(&receiver, &id, &h2);
-
-    // Release exactly the escrow amount
-    client.release_escrow(&receiver, &id);
 
     // Verify balance is zero, not negative
     let balance = client.get_escrow_balance(&id);
@@ -441,6 +438,10 @@ fn test_exact_release_results_in_zero_not_negative() {
         shipment.escrow_amount >= 0,
         "Shipment escrow must not be negative: {}",
         shipment.escrow_amount
+    );
+    assert!(
+        shipment.finalized,
+        "Fully released shipment must be finalized"
     );
 }
 
@@ -469,19 +470,18 @@ fn test_over_release_blocked_prevents_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
+    // confirm_delivery releases the escrow once (consumes all)
     client.confirm_delivery(&receiver, &id, &h2);
-
-    // Release escrow once (consumes all)
-    client.release_escrow(&receiver, &id);
 
     // Verify balance is zero
     let balance = client.get_escrow_balance(&id);
     assert_eq!(balance, 0);
 
-    // Attempt to release again should fail gracefully (no escrow left)
+    // A further release must fail cleanly: the shipment is finalized.
     let result = client.try_release_escrow(&receiver, &id);
-    assert!(
-        result.is_err(),
+    assert_eq!(
+        result,
+        Err(Ok(crate::NavinError::ShipmentFinalized)),
         "Second release should fail when no escrow remains"
     );
 
@@ -550,14 +550,16 @@ fn test_storage_consistent_after_arithmetic_failure() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
+    // confirm_delivery releases all escrow
     client.confirm_delivery(&receiver, &id, &h2);
-
-    // Release all escrow
-    client.release_escrow(&receiver, &id);
 
     // Now try to release again (should fail)
     let result = client.try_release_escrow(&receiver, &id);
-    assert!(result.is_err(), "Second release should fail");
+    assert_eq!(
+        result,
+        Err(Ok(crate::NavinError::ShipmentFinalized)),
+        "Second release should fail"
+    );
 
     // Verify storage is consistent: escrow is zero, not corrupted
     let final_balance = client.get_escrow_balance(&id);
@@ -621,10 +623,8 @@ fn test_multiple_releases_maintain_nonnegative_invariant() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
+    // The milestone was never paid, so confirm_delivery releases all escrow.
     client.confirm_delivery(&receiver, &id, &h2);
-
-    // Release milestone (100% = all escrow)
-    client.release_escrow(&receiver, &id);
 
     // Verify balance is zero after milestone release
     let balance = client.get_escrow_balance(&id);
@@ -633,7 +633,7 @@ fn test_multiple_releases_maintain_nonnegative_invariant() {
 
     // Any further release attempts should fail cleanly
     let result = client.try_release_escrow(&receiver, &id);
-    assert!(result.is_err());
+    assert_eq!(result, Err(Ok(crate::NavinError::ShipmentFinalized)));
 
     // Final balance check - must still be zero, not negative
     let final_balance = client.get_escrow_balance(&id);
@@ -800,10 +800,8 @@ fn test_release_exact_amount_boundary() {
         client.update_status(&carrier, &test_id, &crate::ShipmentStatus::InTransit, &h1);
         env.ledger().with_mut(|l| l.timestamp += 65);
         let h2 = hash_from_seed(&env, seed + amount as u64 + 2);
+        // confirm_delivery releases the exact deposited amount
         client.confirm_delivery(&receiver, &test_id, &h2);
-
-        // Release exact amount
-        client.release_escrow(&receiver, &test_id);
 
         // Verify balance is zero, not negative
         let balance = client.get_escrow_balance(&test_id);
@@ -844,11 +842,10 @@ fn test_sequential_operations_prevent_negative() {
     client.update_status(&carrier, &id, &crate::ShipmentStatus::InTransit, &h1);
     env.ledger().with_mut(|l| l.timestamp += 65);
     let h2 = hash_from_seed(&env, seed + 2);
+    // First release happens inside confirm_delivery
     client.confirm_delivery(&receiver, &id, &h2);
-
-    // First release
-    client.release_escrow(&receiver, &id);
     let balance1 = client.get_escrow_balance(&id);
+    assert_eq!(balance1, 0, "confirm_delivery must release all escrow");
     assert!(
         balance1 >= 0,
         "Balance must be non-negative after first release"
@@ -856,7 +853,11 @@ fn test_sequential_operations_prevent_negative() {
 
     // Second release attempt (should fail)
     let result2 = client.try_release_escrow(&receiver, &id);
-    assert!(result2.is_err(), "Second release should fail");
+    assert_eq!(
+        result2,
+        Err(Ok(crate::NavinError::ShipmentFinalized)),
+        "Second release should fail"
+    );
     let balance2 = client.get_escrow_balance(&id);
     assert!(
         balance2 >= 0,
@@ -869,7 +870,11 @@ fn test_sequential_operations_prevent_negative() {
 
     // Third release attempt (should also fail)
     let result3 = client.try_release_escrow(&receiver, &id);
-    assert!(result3.is_err(), "Third release should fail");
+    assert_eq!(
+        result3,
+        Err(Ok(crate::NavinError::ShipmentFinalized)),
+        "Third release should fail"
+    );
     let balance3 = client.get_escrow_balance(&id);
     assert!(
         balance3 >= 0,

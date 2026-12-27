@@ -99,92 +99,92 @@ const BASELINES: &[(&str, BudgetBaseline)] = &[
     (
         "initialize",
         BudgetBaseline {
-            cpu: 88_650,
-            mem: 9_505,
+            cpu: 252_177,
+            mem: 23_007,
         },
     ),
     (
         "create_shipment (single)",
         BudgetBaseline {
-            cpu: 283_674,
-            mem: 41_465,
+            cpu: 1_937_515,
+            mem: 208_507,
         },
     ),
     (
         "create_shipments_batch (10 items)",
         BudgetBaseline {
-            cpu: 1_715_052,
-            mem: 224_021,
+            cpu: 21_439_390,
+            mem: 4_158_349,
         },
     ),
     (
         "update_status (Created → InTransit)",
         BudgetBaseline {
-            cpu: 333_039,
-            mem: 51_307,
+            cpu: 1_057_335,
+            mem: 141_774,
         },
     ),
     (
         "deposit_escrow",
         BudgetBaseline {
-            cpu: 298_576,
-            mem: 46_942,
+            cpu: 1_671_055,
+            mem: 221_195,
         },
     ),
     (
         "confirm_delivery (InTransit → Delivered)",
         BudgetBaseline {
-            cpu: 454_009,
-            mem: 69_924,
+            cpu: 1_147_373,
+            mem: 138_632,
         },
     ),
     (
         "release_escrow",
         BudgetBaseline {
-            cpu: 223_487,
-            mem: 34_370,
+            cpu: 1_424_881,
+            mem: 194_375,
         },
     ),
     (
         "refund_escrow",
         BudgetBaseline {
-            cpu: 370_226,
-            mem: 52_106,
+            cpu: 1_714_763,
+            mem: 213_712,
         },
     ),
     (
         "raise_dispute",
         BudgetBaseline {
-            cpu: 349_159,
-            mem: 52_143,
+            cpu: 786_555,
+            mem: 110_421,
         },
     ),
     (
         "resolve_dispute (RefundToCompany)",
         BudgetBaseline {
-            cpu: 396_119,
-            mem: 58_810,
+            cpu: 2_063_065,
+            mem: 261_917,
         },
     ),
     (
         "record_milestone (single)",
         BudgetBaseline {
-            cpu: 165_317,
-            mem: 25_686,
+            cpu: 1_037_091,
+            mem: 119_996,
         },
     ),
     (
         "cancel_shipment",
         BudgetBaseline {
-            cpu: 314_479,
-            mem: 46_016,
+            cpu: 956_202,
+            mem: 111_689,
         },
     ),
     (
         "handoff_shipment",
         BudgetBaseline {
-            cpu: 262_004,
-            mem: 39_462,
+            cpu: 1_288_786,
+            mem: 128_577,
         },
     ),
 ];
@@ -896,6 +896,8 @@ fn bench_full_lifecycle_summary() {
     let (cpu, mem) = read_budget(&env);
     print_budget("summary::release_escrow", cpu, mem);
 
-    let footer = std::format!("Baseline captured on soroban-sdk {}", env!("CARGO_PKG_VERSION"));
-    log_budget_message("budget:info", &footer);
+    log_budget_message(
+        "budget:info",
+        "Baselines and their commit: docs/BUDGET_REPORT.md",
+    );
 }

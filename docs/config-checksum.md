@@ -142,20 +142,22 @@ Located in `contracts/shipment/src/config.rs::tests`:
 
 **Run:** `cargo test -p shipment --lib config::tests::test_checksum`
 
-### Integration Tests (test.rs)
+### Contract-Level Tests
 
-Located in `contracts/shipment/src/test.rs`:
+Exercised through the deployed contract client in
+`contracts/shipment/src/test_diagnostics.rs`:
 
-- `test_config_checksum_exposed_via_query` — Verifies checksum is queryable
-- `test_config_checksum_stable_after_initialization` — Verifies stability across queries
-- `test_config_checksum_deterministic_across_instances` — Verifies same config produces same checksum across instances
-- `test_config_checksum_changes_on_config_update` — Verifies checksum changes when config updates
-- `test_config_checksum_not_all_zeros` — Sanity check
-- `test_config_checksum_boundary_values` — Tests with boundary values
-- `test_config_checksum_sequential_updates` — Verifies unique checksums for sequential updates
-- `test_config_checksum_revert_produces_same_checksum` — Verifies reverting to same config produces same checksum
-- `test_config_checksum_not_affected_by_shipment_operations` — Verifies shipment ops don't affect checksum
-- `test_config_checksum_query_before_initialization_fails` — Verifies proper error handling
+- `test_config_checksum_is_stable_when_config_unchanged` — Repeated queries return the same checksum
+- `test_config_checksum_changes_after_config_update` — `update_config` produces a new checksum
+- `test_config_checksum_restored_after_revert` — Reverting to an earlier config restores its checksum
+- `test_config_checksum_reflects_idempotency_and_quota_fields` — Idempotency and quota fields are covered
+- `test_config_checksum_diagnostics_query_path` — The diagnostics query reports the stored checksum
+
+and in `contracts/shipment/src/test_consistency.rs`:
+
+- `test_config_checksum_stable_across_queries` — Stability across queries
+- `test_config_checksum_raw_compute_matches_saved` — The stored checksum equals a fresh computation
+- `test_config_checksum_never_zero_for_defaults` — The default config never hashes to all zeros
 
 **Run:** `cargo test -p shipment test_config_checksum`
 
@@ -204,5 +206,5 @@ Potential improvements for future versions:
 
 - **Config module:** `contracts/shipment/src/config.rs`
 - **Contract interface:** `contracts/shipment/src/lib.rs`
-- **Tests:** `contracts/shipment/src/test.rs`
+- **Tests:** `contracts/shipment/src/config.rs`, `contracts/shipment/src/test_diagnostics.rs`, `contracts/shipment/src/test_consistency.rs`
 - **Storage keys:** `contracts/shipment/src/types.rs`

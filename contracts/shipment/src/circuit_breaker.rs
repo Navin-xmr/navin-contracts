@@ -17,7 +17,7 @@
 //! - Comprehensive state transition tests
 //! - Clear error messages
 
-use crate::{errors::NavinError, types::*};
+use crate::{errors::NavinError, event_topics, types::*};
 use soroban_sdk::{contracttype, Address, Env};
 
 /// Circuit breaker states
@@ -384,11 +384,12 @@ pub fn record_transfer_failure(env: &Env, config: &CircuitBreakerConfig) {
 
     // Emit circuit breaker event if state changed to Open
     if breaker.state == CircuitBreakerState::Open {
-        crate::events::emit_circuit_breaker_opened(env, breaker.failure_count);
+        emit_breaker_opened_event(env, breaker.failure_count);
     }
 
     // Persist updated breaker state
     env.storage().persistent().set(&breaker_key, &breaker);
+    extend_breaker_key_ttl(env, &breaker_key);
 }
 
 /// Manually trip the circuit breaker open (admin-only).
@@ -414,14 +415,14 @@ pub fn manual_trip(env: &Env, admin: &Address) {
 
     breaker.state = CircuitBreakerState::Open;
     breaker.opened_at = env.ledger().timestamp();
-    env.storage()
-        .persistent()
-        .set(&DataKey::ManualCircuitBreakerTrip, &true);
+    breaker.opened_by = Some(admin.clone());
+    let trip_key = DataKey::ManualCircuitBreakerTrip;
+    env.storage().persistent().set(&trip_key, &true);
+    extend_breaker_key_ttl(env, &trip_key);
     env.storage().persistent().set(&breaker_key, &breaker);
     extend_breaker_key_ttl(env, &breaker_key);
 
     emit_breaker_opened_by_admin_event(env, breaker.failure_count, admin);
-    let _ = admin;
 }
 
 /// Manually reset the circuit breaker (admin-only)
@@ -455,7 +456,7 @@ pub fn manual_reset(env: &Env, admin: &Address) -> Result<(), NavinError> {
     extend_breaker_key_ttl(env, &breaker_key);
 
     // Emit reset event
-    crate::events::emit_circuit_breaker_reset(env, admin);
+    emit_breaker_reset_event(env, admin);
 
     Ok(())
 }
@@ -501,7 +502,10 @@ pub fn get_breaker_status(
 
 fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_OPENED,
+        ),),
         (failure_count, env.ledger().timestamp()),
     );
 }
@@ -511,14 +515,20 @@ fn emit_breaker_opened_event(env: &Env, failure_count: u32) {
 /// Used by [`manual_trip`], where the actor is known.
 fn emit_breaker_opened_by_admin_event(env: &Env, failure_count: u32, admin: &Address) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_opened"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_OPENED,
+        ),),
         (failure_count, env.ledger().timestamp(), admin.clone()),
     );
 }
 
 fn emit_breaker_reset_event(env: &Env, admin: &Address) {
     env.events().publish(
-        (soroban_sdk::Symbol::new(env, "circuit_breaker_reset"),),
+        (soroban_sdk::Symbol::new(
+            env,
+            event_topics::CIRCUIT_BREAKER_RESET,
+        ),),
         (admin.clone(), env.ledger().timestamp()),
     );
 }
@@ -1079,6 +1089,7 @@ mod reset_integration_tests {
                 failure_count: 5,
                 opened_at: env.ledger().timestamp(),
                 half_open_requests: 0,
+                opened_by: None,
             };
             env.storage()
                 .persistent()

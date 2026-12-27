@@ -8,7 +8,6 @@ fn setup_disputed_shipment(
     env: &soroban_sdk::Env,
     client: &crate::NavinShipmentClient<'_>,
     admin: &Address,
-    token: &Address,
 ) -> (u64, Address, Address) {
     let company = Address::generate(env);
     let carrier = Address::generate(env);
@@ -20,11 +19,23 @@ fn setup_disputed_shipment(
     client.add_carrier(admin, &carrier);
     client.add_carrier_to_whitelist(&company, &carrier);
 
-    let id = client.create_shipment(&company, &receiver, &carrier, &hash, &Vec::new(env), &deadline);
+    let id = client.create_shipment(
+        &company,
+        &receiver,
+        &carrier,
+        &hash,
+        &Vec::new(env),
+        &deadline,
+    );
 
     // No escrow deposit needed: freeze reason must clear on resolution regardless.
 
-    client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &BytesN::from_array(env, &[2u8; 32]));
+    client.update_status(
+        &carrier,
+        &id,
+        &ShipmentStatus::InTransit,
+        &BytesN::from_array(env, &[2u8; 32]),
+    );
     client.raise_dispute(&company, &id, &BytesN::from_array(env, &[8u8; 32]));
 
     assert_eq!(
@@ -41,8 +52,8 @@ fn test_resolve_dispute_clears_freeze_reason_for_all_resolutions() {
         DisputeResolution::RefundToCompany,
         DisputeResolution::PartialRefund,
     ] {
-        let (env, client, admin, token) = setup_initialized_shipment_env();
-        let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin, &token);
+        let (env, client, admin, _token) = setup_initialized_shipment_env();
+        let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin);
 
         client.resolve_dispute(
             &admin,
@@ -57,8 +68,8 @@ fn test_resolve_dispute_clears_freeze_reason_for_all_resolutions() {
 
 #[test]
 fn test_force_cancel_clears_freeze_reason() {
-    let (env, client, admin, token) = setup_initialized_shipment_env();
-    let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin, &token);
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin);
 
     client.force_cancel_shipment(&admin, &id, &BytesN::from_array(&env, &[5u8; 32]));
     assert_eq!(client.get_escrow_freeze_reason(&id), None);
@@ -67,8 +78,8 @@ fn test_force_cancel_clears_freeze_reason() {
 
 #[test]
 fn test_multisig_force_refund_clears_freeze_reason() {
-    let (env, client, admin, token) = setup_initialized_shipment_env();
-    let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin, &token);
+    let (env, client, admin, _token) = setup_initialized_shipment_env();
+    let (id, _company, _carrier) = setup_disputed_shipment(&env, &client, &admin);
 
     let admin2 = Address::generate(&env);
     let admins = vec![&env, admin.clone(), admin2.clone()];

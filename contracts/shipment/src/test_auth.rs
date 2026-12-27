@@ -1169,9 +1169,7 @@ fn test_whitespace_only_symbol_empty_returns_invalid_symbol() {
     let cid = client.address.clone();
 
     let empty = Symbol::new(&env, "");
-    let result = env.as_contract(&cid, || {
-        crate::validation::validate_symbol(&env, &empty)
-    });
+    let result = env.as_contract(&cid, || crate::validation::validate_symbol(&env, &empty));
 
     assert_eq!(
         result,
@@ -1187,32 +1185,26 @@ fn test_valid_symbol_passes_whitespace_rejection_helper() {
     let cid = client.address.clone();
 
     let valid = Symbol::new(&env, "carrier");
-    let result = env.as_contract(&cid, || {
-        crate::validation::validate_symbol(&env, &valid)
-    });
+    let result = env.as_contract(&cid, || crate::validation::validate_symbol(&env, &valid));
 
     assert_eq!(result, Ok(()));
 }
 
-/// A Symbol that exceeds the 12-character Stellar limit must also be rejected
-/// by the whitespace-rejection helper (XDR > 20 bytes).
+/// The helper's length bound follows Soroban's 32-character `ScSymbol` limit,
+/// not the old 12-character Stellar Classic one (see `validate_symbol`).
+/// Longer symbols cannot be constructed at all, so the maximum must pass.
 #[test]
-fn test_oversized_symbol_rejected_by_whitespace_helper() {
+fn test_max_length_symbol_accepted_by_whitespace_helper() {
     extern crate std;
     let (env, client, _admin, _token) = setup_env();
     let cid = client.address.clone();
 
-    let long: std::string::String = "A".repeat(13);
-    let oversized = Symbol::new(&env, &long);
-    let result = env.as_contract(&cid, || {
-        crate::validation::validate_symbol(&env, &oversized)
-    });
-
-    assert_eq!(
-        result,
-        Err(crate::NavinError::InvalidSymbol),
-        "oversized Symbol must be rejected by the whitespace helper"
-    );
+    for len in [13usize, 32] {
+        let name: std::string::String = "A".repeat(len);
+        let symbol = Symbol::new(&env, &name);
+        let result = env.as_contract(&cid, || crate::validation::validate_symbol(&env, &symbol));
+        assert_eq!(result, Ok(()), "{len}-char Symbol must be accepted");
+    }
 }
 
 /// End-to-end: calling `set_shipment_metadata` with an empty key Symbol must

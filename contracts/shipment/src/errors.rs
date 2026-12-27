@@ -123,8 +123,6 @@ pub enum NavinError {
     CreationQuotaExceeded = 53,
     /// Shipment cannot transition to a delivery state because its prerequisite shipments are not yet completed.
     DependenciesNotMet = 54,
-    /// A prerequisite shipment ended without delivery (cancelled or partially refunded).
-    DependencyNotDelivered = 80,
     /// A circular dependency was detected in the shipment prerequisites.
     CircularDependency = 55,
     /// Proposal salt was already used in a prior proposal; replay attack prevented.
@@ -195,8 +193,14 @@ pub enum NavinError {
     /// `ShipmentNotFound` so integrators can tell a bad settlement ID from a
     /// bad shipment ID.
     SettlementNotFound = 79,
-    /// The prerequisite shipment is already listed for this dependent.
-    DuplicateDependency = 80,
+    /// Proposal has been cancelled and can no longer be approved or executed.
+    ProposalCancelled = 80,
     /// The dependent shipment already has the maximum number of prerequisites.
     DependencyLimitExceeded = 81,
+    /// The prerequisite shipment is already listed for this dependent.
+    DuplicateDependency = 82,
+    /// A prerequisite shipment ended without delivery (cancelled or partially refunded).
+    DependencyNotDelivered = 83,
+    /// Maximum allowed geofence events for a shipment has been reached.
+    GeofenceLimitExceeded = 84,
 }

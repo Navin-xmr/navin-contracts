@@ -787,9 +787,7 @@ fn test_orphaned_counters_use_live_dispute_key_evidence_count() {
 
     let (env, client, _, _) = prepare_test();
     let shipment_id = 1u64;
-    let submitter = Address::generate(&env);
     let hash = BytesN::from_array(&env, &[0xEEu8; 32]);
-    let submitter = Address::generate(&env);
 
     env.as_contract(&client.address, || {
         assert!(!crate::diagnostics::has_orphaned_counters(
@@ -923,13 +921,18 @@ fn test_archive_cleans_escrow_and_evidence_keys_for_health_check() {
         shipment.finalized = true;
         crate::storage::set_shipment(&env, &shipment);
         // confirm_delivery leaves a zero-balance escrow entry behind (regression #1385).
-        env.storage().persistent().set(&crate::types::DataKey::Escrow(shipment_id), &0i128);
+        env.storage()
+            .persistent()
+            .set(&crate::types::DataKey::Escrow(shipment_id), &0i128);
     });
     client.archive_shipment(&admin, &shipment_id);
 
     env.as_contract(&client.address, || {
         assert!(!crate::storage::has_persistent_shipment(&env, shipment_id));
-        assert!(!crate::diagnostics::has_orphaned_counters(&env, shipment_id));
+        assert!(!crate::diagnostics::has_orphaned_counters(
+            &env,
+            shipment_id
+        ));
         assert!(!crate::storage::has_escrow_entry(&env, shipment_id));
         let health = crate::diagnostics::run_system_health_check(&env);
         assert!(!health.storage_inconsistencies.contains(shipment_id));
@@ -961,16 +964,27 @@ fn test_archive_cleans_escrow_and_evidence_keys_for_health_check() {
         shipment.status = ShipmentStatus::Cancelled;
         shipment.finalized = true;
         crate::storage::set_shipment(&env, &shipment);
-        env.storage().persistent().set(&crate::types::DataKey::Escrow(shipment_id2), &0i128);
+        env.storage()
+            .persistent()
+            .set(&crate::types::DataKey::Escrow(shipment_id2), &0i128);
     });
     client.archive_shipment(&admin, &shipment_id2);
 
     env.as_contract(&client.address, || {
         assert!(!crate::storage::has_persistent_shipment(&env, shipment_id2));
-        assert!(!crate::diagnostics::has_orphaned_counters(&env, shipment_id2));
+        assert!(!crate::diagnostics::has_orphaned_counters(
+            &env,
+            shipment_id2
+        ));
         assert_eq!(crate::storage::get_evidence_count(&env, shipment_id2), 0);
-        assert!(!env.storage().persistent().has(&crate::types::DisputeKey::Evidence(shipment_id2, 0)));
-        assert!(!env.storage().persistent().has(&crate::types::DisputeKey::EvidenceRecord(shipment_id2, 0)));
+        assert!(!env
+            .storage()
+            .persistent()
+            .has(&crate::types::DisputeKey::Evidence(shipment_id2, 0)));
+        assert!(!env
+            .storage()
+            .persistent()
+            .has(&crate::types::DisputeKey::EvidenceRecord(shipment_id2, 0)));
         let health = crate::diagnostics::run_system_health_check(&env);
         assert!(!health.storage_inconsistencies.contains(shipment_id2));
         assert!(health.anomalous_shipment_ids.is_empty());

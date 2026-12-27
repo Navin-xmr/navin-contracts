@@ -77,7 +77,7 @@ mod tests {
 
         let start = env.ledger().timestamp();
         client.pause(&admin);
-        test_utils::set_ledger_time(&env, start + 10);
+        crate::test_utils::set_ledger_time(&env, start + 10);
         client.pause(&admin);
 
         assert_eq!(
@@ -88,7 +88,7 @@ mod tests {
             "a repeated pause must not reset the original pause start"
         );
 
-        test_utils::set_ledger_time(&env, start + 20);
+        crate::test_utils::set_ledger_time(&env, start + 20);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(
@@ -98,7 +98,7 @@ mod tests {
             20
         );
 
-        test_utils::set_ledger_time(&env, start + 30);
+        crate::test_utils::set_ledger_time(&env, start + 30);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(
@@ -110,7 +110,7 @@ mod tests {
         );
 
         client.pause(&admin);
-        test_utils::set_ledger_time(&env, start + 40);
+        crate::test_utils::set_ledger_time(&env, start + 40);
         client.unpause(&admin);
         assert_eq!(
             env.as_contract(
@@ -995,88 +995,51 @@ mod tests {
 
     // ── release_escrow pause guard (#626) ────────────────────────────────────
 
-    /// release_escrow must be blocked when the contract is paused.
-    #[test]
-    #[should_panic(expected = "Error(Contract, #43)")]
-    fn test_release_escrow_fails_when_paused() {
-        let (env, client, admin, token_contract) = setup_test_env();
-        let company = Address::generate(&env);
-        let carrier = Address::generate(&env);
-        let receiver = Address::generate(&env);
-
-        client.initialize(&admin, &token_contract);
-        client.add_company(&admin, &company);
-        client.add_carrier(&admin, &carrier);
-
-        let hash = BytesN::from_array(&env, &[1u8; 32]);
-        let milestones = Vec::new(&env);
-        let deadline = future_deadline(&env, 86400);
-        crate::test_utils::allow_carrier(&client, &company, &carrier);
-
-        let shipment_id =
-            client.create_shipment(&company, &receiver, &carrier, &hash, &milestones, &deadline);
-
-        // Advance to Delivered state
+    /// A Delivered shipment that still holds escrow. `confirm_delivery` always
+    /// releases everything, so this state only exists for shipments delivered
+    /// through `update_status` before #1456; seed it directly.
+    fn setup_delivered_with_escrow() -> (Env, NavinShipmentClient<'static>, Address, Address, u64) {
+        let (env, client, admin, company, carrier, shipment_id) = setup_shipment_env();
+        let receiver = client.get_shipment(&shipment_id).receiver;
+        client.deposit_escrow(&company, &shipment_id, &1_000_i128);
         client.update_status(
             &carrier,
             &shipment_id,
             &ShipmentStatus::InTransit,
             &BytesN::from_array(&env, &[2u8; 32]),
         );
-        advance_past_rate_limit(&env);
-        client.update_status(
-            &carrier,
-            &shipment_id,
-            &ShipmentStatus::Delivered,
-            &BytesN::from_array(&env, &[3u8; 32]),
-        );
+        env.as_contract(&client.address, || {
+            let mut shipment = crate::storage::get_shipment(&env, shipment_id).unwrap();
+            shipment.status = ShipmentStatus::Delivered;
+            crate::storage::set_shipment(&env, &shipment);
+        });
+        (env, client, admin, receiver, shipment_id)
+    }
 
-        // Pause the contract, then try to release escrow.
+    /// release_escrow must be blocked when the contract is paused.
+    #[test]
+    fn test_release_escrow_fails_when_paused() {
+        let (_env, client, admin, receiver, shipment_id) = setup_delivered_with_escrow();
+
         client.pause(&admin);
-        client.release_escrow(&receiver, &shipment_id);
+        let result = client.try_release_escrow(&receiver, &shipment_id);
+        assert_eq!(result, Err(Ok(crate::NavinError::ContractPaused)));
+        assert_eq!(client.get_escrow_balance(&shipment_id), 1_000);
     }
 
     /// release_escrow succeeds normally when the contract is unpaused.
     #[test]
     fn test_release_escrow_succeeds_when_unpaused() {
-        let (env, client, admin, token_contract) = setup_test_env();
-        let company = Address::generate(&env);
-        let carrier = Address::generate(&env);
-        let receiver = Address::generate(&env);
-
-        client.initialize(&admin, &token_contract);
-        client.add_company(&admin, &company);
-        client.add_carrier(&admin, &carrier);
-
-        let hash = BytesN::from_array(&env, &[1u8; 32]);
-        let milestones = Vec::new(&env);
-        let deadline = future_deadline(&env, 86400);
-        crate::test_utils::allow_carrier(&client, &company, &carrier);
-
-        let shipment_id =
-            client.create_shipment(&company, &receiver, &carrier, &hash, &milestones, &deadline);
-        client.deposit_escrow(&company, &shipment_id, &1_000_i128);
-
-        client.update_status(
-            &carrier,
-            &shipment_id,
-            &ShipmentStatus::InTransit,
-            &BytesN::from_array(&env, &[2u8; 32]),
-        );
-        advance_past_rate_limit(&env);
-        client.update_status(
-            &carrier,
-            &shipment_id,
-            &ShipmentStatus::Delivered,
-            &BytesN::from_array(&env, &[3u8; 32]),
-        );
+        let (_env, client, admin, receiver, shipment_id) = setup_delivered_with_escrow();
 
         // Pause then immediately unpause — release should succeed.
         client.pause(&admin);
         client.unpause(&admin);
 
-        // Should not panic.
         client.release_escrow(&receiver, &shipment_id);
+        let shipment = client.get_shipment(&shipment_id);
+        assert_eq!(shipment.escrow_amount, 0);
+        assert!(shipment.finalized);
     }
 
     // ── refund_escrow pause guard (#627) ─────────────────────────────────────

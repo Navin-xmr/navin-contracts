@@ -476,7 +476,6 @@ fn test_extend_shipment_ttl_works_for_live_and_archived_shipments() {
     assert_eq!(expired, Err(Ok(NavinError::ShipmentNotFound)));
 }
 
-
 #[test]
 fn test_extend_shipment_ttl_renews_dispute_evidence() {
     let (env, client, _admin, _token) = setup_initialized_shipment_env();
@@ -505,7 +504,7 @@ fn test_extend_shipment_ttl_renews_dispute_evidence() {
 
         let persistent = env.storage().persistent();
         assert!(persistent.get_ttl(&DisputeKey::EvidenceCount(shipment_id)) >= EXTEND_TO);
-        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 0)) >= EXTEND_TO);
-        assert!(persistent.get_ttl(&DisputeKey::Evidence(shipment_id, 1)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::EvidenceRecord(shipment_id, 0)) >= EXTEND_TO);
+        assert!(persistent.get_ttl(&DisputeKey::EvidenceRecord(shipment_id, 1)) >= EXTEND_TO);
     });
 }

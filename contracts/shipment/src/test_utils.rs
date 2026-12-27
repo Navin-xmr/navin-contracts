@@ -46,6 +46,24 @@ pub fn dummy_hash(env: &Env) -> BytesN<32> {
 #[cfg(any(test, feature = "testutils"))]
 extern crate std;
 
+/// Stellar account strkeys for participants that must be plain accounts.
+///
+/// `Address::generate` yields *contract* addresses in the test environment,
+/// and the settlement NFT only mints to a contract that opts in via
+/// `can_receive_nft`. Use these when a test expects a proof NFT to land on a
+/// shipment participant.
+const ACCOUNT_STRKEYS: [&str; 4] = [
+    "GAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHV4",
+    "GABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABVCX",
+    "GABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABEQO",
+    "GACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYMQ",
+];
+
+/// A distinct Stellar account address; `index` selects which one.
+pub fn account_address(env: &Env, index: usize) -> Address {
+    Address::from_str(env, ACCOUNT_STRKEYS[index % ACCOUNT_STRKEYS.len()])
+}
+
 /// Default protocol version for tests
 pub const DEFAULT_PROTOCOL_VERSION: u32 = 22;
 

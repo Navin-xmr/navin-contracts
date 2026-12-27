@@ -26,11 +26,13 @@ fn test_dependent_starts_after_delivered_prereq_archive_expired() {
         &Vec::new(&env),
         &deadline,
     );
+    // create_shipment rejects a repeated (sender, data_hash) inside the
+    // idempotency window, so the dependent needs its own hash.
     let dependent = client.create_shipment(
         &company,
         &receiver,
         &carrier,
-        &hash,
+        &BytesN::from_array(&env, &[7u8; 32]),
         &Vec::new(&env),
         &deadline,
     );
@@ -42,12 +44,8 @@ fn test_dependent_starts_after_delivered_prereq_archive_expired() {
         &ShipmentStatus::InTransit,
         &BytesN::from_array(&env, &[2u8; 32]),
     );
-    client.update_status(
-        &carrier,
-        &prereq,
-        &ShipmentStatus::Delivered,
-        &BytesN::from_array(&env, &[3u8; 32]),
-    );
+    // Delivered is only reachable through receiver confirmation (#1456).
+    client.confirm_delivery(&receiver, &prereq, &BytesN::from_array(&env, &[3u8; 32]));
     client.archive_shipment(&admin, &prereq);
 
     // Simulate archived temporary record expiry.
@@ -90,11 +88,13 @@ fn test_cancelled_prereq_returns_distinct_error_and_can_be_removed() {
         &Vec::new(&env),
         &deadline,
     );
+    // create_shipment rejects a repeated (sender, data_hash) inside the
+    // idempotency window, so the dependent needs its own hash.
     let dependent = client.create_shipment(
         &company,
         &receiver,
         &carrier,
-        &hash,
+        &BytesN::from_array(&env, &[7u8; 32]),
         &Vec::new(&env),
         &deadline,
     );

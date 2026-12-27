@@ -11,7 +11,8 @@ extern crate std;
 
 use crate::{BreachType, NavinError, NavinShipment, NavinShipmentClient, Severity, ShipmentStatus};
 use soroban_sdk::{
-    contract, contractimpl, testutils::Events as _, Address, BytesN, Env, Symbol, TryFromVal,
+    contract, contractimpl, testutils::Events as _, Address, BytesN, Env, IntoVal, Symbol,
+    TryFromVal,
 };
 
 // ── Minimal mock token ────────────────────────────────────────────────────────
@@ -460,6 +461,33 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
         &breach_hash,
     );
 
+    // `env.events().all()` only holds the latest invocation's events, so read
+    // them before any getter call replaces them.
+    let escrow_frozen = Symbol::new(&env, crate::event_topics::ESCROW_FROZEN);
+    let frozen_payloads: std::vec::Vec<(u64, crate::types::EscrowFreezeReason, Address, u64)> = env
+        .events()
+        .all()
+        .iter()
+        .filter(|(contract, topics, _)| {
+            *contract == client.address
+                && topics
+                    .get(0)
+                    .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                    == Some(escrow_frozen.clone())
+        })
+        .map(|(_, _, data)| data.into_val(&env))
+        .collect();
+    assert_eq!(
+        frozen_payloads,
+        std::vec![(
+            id,
+            crate::types::EscrowFreezeReason::DisputeRaised,
+            carrier.clone(),
+            env.ledger().timestamp(),
+        )],
+        "Auto-dispute must emit exactly one escrow_frozen event"
+    );
+
     let shipment = client.get_shipment(&id);
     assert_eq!(
         shipment.status,
@@ -472,21 +500,6 @@ fn test_auto_dispute_sets_freeze_reason_and_emits_escrow_frozen() {
         freeze_reason,
         Some(crate::types::EscrowFreezeReason::DisputeRaised),
         "Auto-dispute must set escrow_freeze_reason to DisputeRaised"
-    );
-
-    // Verify that escrow_frozen event was emitted by checking the event log
-    let events = env.events().all();
-    let escrow_frozen_found = events.iter().any(|(_contract, topics, _data)| {
-        matches!(
-            topics
-                .get(0)
-                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok()),
-            Some(symbol) if symbol == Symbol::new(&env, "escrow_frozen")
-        )
-    });
-    assert!(
-        escrow_frozen_found,
-        "Auto-dispute must emit escrow_frozen event"
     );
 }
 

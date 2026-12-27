@@ -215,10 +215,10 @@ fn setup_failing_token() -> (Env, NavinShipmentClient<'static>, Address, Address
     (env, client, admin, token_contract)
 }
 
-/// After a failed `release_escrow`, the escrow balance stored on-chain must be
-/// unchanged — the contract must not have drained or altered it.
+/// When the escrow release inside `confirm_delivery` fails, the whole call must
+/// roll back: escrow untouched and the shipment still in transit.
 #[test]
-fn test_release_escrow_failure_leaves_escrow_unchanged() {
+fn test_confirm_delivery_release_failure_leaves_escrow_unchanged() {
     let (env, client, admin, _) = setup_failing_token();
     let company = Address::generate(&env);
     let receiver = Address::generate(&env);
@@ -249,19 +249,18 @@ fn test_release_escrow_failure_leaves_escrow_unchanged() {
         crate::storage::set_escrow(&env, id, 3000);
     });
 
-    // Advance to Delivered so release_escrow is valid.
     test_utils::advance_past_rate_limit(&env);
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
-    let delivery_hash = BytesN::from_array(&env, &[0x71u8; 32]);
-    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     let escrow_before = client.get_escrow_balance(&id);
 
-    let result = client.try_release_escrow(&receiver, &id);
+    // confirm_delivery releases the escrow, so the token failure surfaces here.
+    let delivery_hash = BytesN::from_array(&env, &[0x71u8; 32]);
+    let result = client.try_confirm_delivery(&receiver, &id, &delivery_hash);
     assert!(
         result.is_err(),
-        "release_escrow must fail with failing token"
+        "confirm_delivery must fail with failing token"
     );
 
     let escrow_after = client.get_escrow_balance(&id);
@@ -269,6 +268,10 @@ fn test_release_escrow_failure_leaves_escrow_unchanged() {
         escrow_before, escrow_after,
         "escrow balance must be unchanged after failed release"
     );
+    let shipment = client.get_shipment(&id);
+    assert_eq!(shipment.escrow_amount, 3000);
+    assert_eq!(shipment.status, ShipmentStatus::InTransit);
+    assert!(!shipment.finalized);
 }
 
 /// A failed token transfer must surface as `TokenTransferFailed` (#39),
@@ -309,10 +312,9 @@ fn test_token_failure_maps_to_token_transfer_failed_error() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
     let delivery_hash = BytesN::from_array(&env, &[0x73u8; 32]);
-    client.confirm_delivery(&receiver, &id, &delivery_hash);
 
     let err = client
-        .try_release_escrow(&receiver, &id)
+        .try_confirm_delivery(&receiver, &id, &delivery_hash)
         .unwrap_err()
         .unwrap();
     assert_eq!(
@@ -322,7 +324,7 @@ fn test_token_failure_maps_to_token_transfer_failed_error() {
     );
 }
 
-/// After a failed `release_escrow`, no `release_escrow` event should have been
+/// After a failed escrow release, no `escrow_released` event should have been
 /// emitted — the rollback must be clean with no partial side effects.
 #[test]
 fn test_release_failure_emits_no_release_event() {
@@ -359,9 +361,8 @@ fn test_release_failure_emits_no_release_event() {
     client.update_status(&carrier, &id, &ShipmentStatus::InTransit, &data_hash);
     test_utils::advance_past_rate_limit(&env);
     let delivery_hash = BytesN::from_array(&env, &[0x75u8; 32]);
-    client.confirm_delivery(&receiver, &id, &delivery_hash);
-
-    let _ = client.try_release_escrow(&receiver, &id);
+    let result = client.try_confirm_delivery(&receiver, &id, &delivery_hash);
+    assert_eq!(result, Err(Ok(NavinError::TokenTransferFailed)));
 
     let events = env.events().all();
     let release_events = events

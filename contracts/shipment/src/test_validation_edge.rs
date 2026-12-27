@@ -372,9 +372,10 @@ fn test_create_shipment_empty_milestone_name_rejected() {
     );
 }
 
+/// Milestone names follow Soroban's 32-character Symbol limit; a name at the
+/// maximum must be accepted (longer ones cannot be constructed).
 #[test]
-#[should_panic(expected = "Error(Contract, #62)")]
-fn test_create_shipment_too_long_milestone_name_rejected() {
+fn test_create_shipment_max_length_milestone_name_accepted() {
     let (env, client, admin, token_contract) = setup_shipment_env();
     let company = Address::generate(&env);
     let receiver = Address::generate(&env);
@@ -385,18 +386,25 @@ fn test_create_shipment_too_long_milestone_name_rejected() {
     client.initialize(&admin, &token_contract);
     client.add_company(&admin, &company);
     client.add_carrier(&admin, &carrier);
+    client.add_carrier_to_whitelist(&company, &carrier);
 
+    let name = "milestone_name_at_max_length_32c";
+    assert_eq!(name.len(), 32);
     let mut milestones = soroban_sdk::Vec::new(&env);
-    // A 13-character name exceeds the Stellar Symbol 12-char maximum.
-    milestones.push_back((Symbol::new(&env, "toolongname_x"), 100_u32));
+    milestones.push_back((Symbol::new(&env, name), 100_u32));
 
-    client.create_shipment(
+    let shipment_id = client.create_shipment(
         &company,
         &receiver,
         &carrier,
         &data_hash,
         &milestones,
         &deadline,
+    );
+    let shipment = client.get_shipment(&shipment_id);
+    assert_eq!(
+        shipment.payment_milestones.get(0),
+        Some((Symbol::new(&env, name), 100_u32))
     );
 }
 

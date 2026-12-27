@@ -39,7 +39,7 @@ pub fn run_system_health_check_range(env: &Env, start_id: u64, limit: u64) -> Sy
             .min(total_shipments);
 
         for id in start_id..=end_id {
-            let shipment_opt = storage::get_shipment(env, id);
+            let shipment_opt = storage::get_shipment_including_archived(env, id);
 
             match shipment_opt {
                 Some(shipment) => {

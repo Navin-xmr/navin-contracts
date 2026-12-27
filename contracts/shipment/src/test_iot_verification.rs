@@ -418,12 +418,9 @@ mod tests {
             &checkpoint,
         );
         advance_past_rate_limit(&env);
-        client.update_status(
-            &carrier,
-            &shipment_id,
-            &ShipmentStatus::Delivered,
-            &visit_hash(&env, 3),
-        );
+        // Delivered is only reachable through receiver confirmation (#1456).
+        let receiver = client.get_shipment(&shipment_id).receiver;
+        client.confirm_delivery(&receiver, &shipment_id, &visit_hash(&env, 3));
 
         client.archive_shipment(&admin, &shipment_id);
 

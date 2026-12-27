@@ -178,12 +178,7 @@ impl Default for ContractConfig {
 /// Decodes field-by-field so configs stored by older contract versions
 /// (missing newly added fields) load with defaults for missing fields.
 pub fn get_config(env: &Env) -> ContractConfig {
-    let raw: Option<Map<Symbol, Val>> = env
-        .storage()
-        .instance()
-        .try_get(&DataKey::ContractConfig)
-        .ok()
-        .flatten();
+    let raw: Option<Map<Symbol, Val>> = env.storage().instance().get(&DataKey::ContractConfig);
     let Some(raw) = raw else {
         return ContractConfig::default();
     };
@@ -228,6 +223,10 @@ pub fn get_config(env: &Env) -> ContractConfig {
             defaults.proposal_expiry_seconds,
         ),
         deadline_grace_seconds: get_u64("deadline_grace_seconds", defaults.deadline_grace_seconds),
+        deadline_warning_seconds: get_u64(
+            "deadline_warning_seconds",
+            defaults.deadline_warning_seconds,
+        ),
         idempotency_window_seconds: get_u64(
             "idempotency_window_seconds",
             defaults.idempotency_window_seconds,

@@ -52,8 +52,8 @@
 //!   `emit_contract_paused`, `emit_contract_unpaused`,
 //!   `emit_shipment_limit_updated`, `emit_company_limit_updated`,
 //!   `emit_config_updated`, `emit_proposal_digest`, `emit_quota_set`,
-//!   `emit_fee_config_updated`, `emit_circuit_breaker_opened`,
-//!   `emit_circuit_breaker_reset`.
+//!   `emit_fee_config_updated` (circuit-breaker events are emitted from
+//!   `circuit_breaker.rs`).
 //! - **Archival:** `emit_shipment_archived`.
 //! - **RBAC:** `emit_role_revoked`, `emit_role_changed`.
 //! - **Notifications:** `emit_notification`.
@@ -392,7 +392,7 @@ fn publish_milestone_recorded(
             data_hash.clone(),
             env.ledger().timestamp(),
             reporter.clone(),
-            EVENT_SCHEMA_VERSION,
+            checkpoint.clone(),
         ),
     );
 }
@@ -627,7 +627,10 @@ pub fn emit_shipment_dependency_added(
     company: &Address,
 ) {
     env.events().publish(
-        (Symbol::new(env, crate::event_topics::SHIPMENT_DEPENDENCY_ADDED),),
+        (Symbol::new(
+            env,
+            crate::event_topics::SHIPMENT_DEPENDENCY_ADDED,
+        ),),
         (dependent_id, prereq_id, company.clone()),
     );
 }
@@ -675,9 +678,16 @@ pub fn emit_admin_transferred(env: &Env, old_admin: &Address, new_admin: &Addres
 
 /// Emits an `admin_transfer_cancelled` event when the current admin cancels a
 /// pending admin role transfer before it is accepted.
-pub fn emit_admin_transfer_cancelled(env: &Env, admin: &Address, cancelled_proposed_admin: &Address) {
+pub fn emit_admin_transfer_cancelled(
+    env: &Env,
+    admin: &Address,
+    cancelled_proposed_admin: &Address,
+) {
     env.events().publish(
-        (Symbol::new(env, crate::event_topics::ADMIN_TRANSFER_CANCELLED),),
+        (Symbol::new(
+            env,
+            crate::event_topics::ADMIN_TRANSFER_CANCELLED,
+        ),),
         (admin.clone(), cancelled_proposed_admin.clone()),
     );
 }
@@ -1097,7 +1107,7 @@ pub fn emit_company_limit_updated(env: &Env, admin: &Address, company: &Address,
 
 pub fn emit_company_limit_removed(env: &Env, admin: &Address, company: &Address) {
     env.events().publish(
-        (Symbol::new(env, "company_limit_removed"),),
+        (Symbol::new(env, crate::event_topics::COMPANY_LIMIT_REMOVED),),
         (admin.clone(), company.clone()),
     );
 }
@@ -1284,7 +1294,10 @@ pub fn emit_shipment_dependency_removed(
     company: &Address,
 ) {
     env.events().publish(
-        (Symbol::new(env, "dep_removed"),),
+        (Symbol::new(
+            env,
+            crate::event_topics::SHIPMENT_DEPENDENCY_REMOVED,
+        ),),
         (dependent_id, prereq_id, company.clone()),
     );
 }

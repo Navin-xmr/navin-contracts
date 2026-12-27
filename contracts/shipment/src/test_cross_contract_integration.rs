@@ -458,6 +458,7 @@ fn test_circuit_breaker_opens_after_repeated_failures() {
             failure_count: 5,
             opened_at: ctx.env.ledger().timestamp(),
             half_open_requests: 0,
+            opened_by: None,
         };
         ctx.env
             .storage()

@@ -379,7 +379,7 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             "Shipment cannot transition to InTransit or Delivered because its prerequisite shipments are not yet completed.",
         ),
         NavinError::DependencyNotDelivered => (
-            80,
+            83,
             InvalidState,
             RetryAfterStateChange,
             "A prerequisite shipment ended without delivery; remove or replace it before proceeding.",
@@ -391,7 +391,7 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             "A circular dependency was detected in the shipment prerequisites.",
         ),
         NavinError::DuplicateDependency => (
-            80,
+            82,
             InvalidInput,
             NoRetry,
             "The prerequisite shipment is already listed for this dependent.",
@@ -540,6 +540,12 @@ pub fn error_info(error: NavinError) -> ContractErrorInfo {
             NoRetry,
             "Proposal has been cancelled and can no longer be approved or executed.",
         ),
+        NavinError::GeofenceLimitExceeded => (
+            84,
+            LimitExceeded,
+            NoRetry,
+            "Maximum geofence events per shipment reached.",
+        ),
     };
 
     ContractErrorInfo {
@@ -632,6 +638,7 @@ fn message_for(error: NavinError) -> Symbol {
         NavinError::NftConfigurationFailed => symbol_short!("nft_cfg"),
         NavinError::SettlementNotFound => symbol_short!("settle"),
         NavinError::ProposalCancelled => symbol_short!("cancelled"),
+        NavinError::GeofenceLimitExceeded => symbol_short!("geo_lim"),
     }
 }
 
@@ -695,8 +702,6 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         53 => error_info(NavinError::CreationQuotaExceeded),
         54 => error_info(NavinError::DependenciesNotMet),
         55 => error_info(NavinError::CircularDependency),
-        80 => error_info(NavinError::DuplicateDependency),
-        81 => error_info(NavinError::DependencyLimitExceeded),
         56 => error_info(NavinError::ProposalSaltReused),
         57 => error_info(NavinError::InvalidShipmentParticipants),
         58 => error_info(NavinError::InvalidShipmentDeadline),
@@ -720,7 +725,11 @@ pub fn get_error_info(code: u32) -> ContractErrorInfo {
         77 => error_info(NavinError::NftMintFailed),
         78 => error_info(NavinError::NftConfigurationFailed),
         79 => error_info(NavinError::SettlementNotFound),
-        80 => error_info(NavinError::DependencyNotDelivered),
+        80 => error_info(NavinError::ProposalCancelled),
+        81 => error_info(NavinError::DependencyLimitExceeded),
+        82 => error_info(NavinError::DuplicateDependency),
+        83 => error_info(NavinError::DependencyNotDelivered),
+        84 => error_info(NavinError::GeofenceLimitExceeded),
         _ => ContractErrorInfo {
             code,
             category: ErrorCategory::InvalidInput,
@@ -985,6 +994,8 @@ mod tests {
             NavinError::NftConfigurationFailed,
             NavinError::SettlementNotFound,
             NavinError::ProposalCancelled,
+            NavinError::DependencyNotDelivered,
+            NavinError::GeofenceLimitExceeded,
         ];
 
         for error in errors {

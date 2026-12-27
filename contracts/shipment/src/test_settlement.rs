@@ -1,5 +1,5 @@
 use crate::test_helpers::*;
-use crate::test_utils::dummy_hash;
+use crate::test_utils::{account_address, dummy_hash};
 use crate::types::*;
 use crate::NavinError;
 use navin_nft::{NavinShipmentNft, NavinShipmentNftClient};
@@ -536,9 +536,10 @@ fn shipment_with_escrow(
     admin: &Address,
     escrow_amount: i128,
 ) -> (Address, Address, u64) {
-    let company = Address::generate(env);
-    let carrier = Address::generate(env);
-    let receiver = Address::generate(env);
+    // Accounts, so a settlement proof NFT can be minted to either party.
+    let company = account_address(env, 0);
+    let carrier = account_address(env, 1);
+    let receiver = account_address(env, 2);
 
     client.add_company(admin, &company);
     client.add_carrier(admin, &carrier);
@@ -861,13 +862,13 @@ fn deliver_and_release(
         &ShipmentStatus::AtCheckpoint,
         &BytesN::from_array(env, &[0x72u8; 32]),
     );
-    client.update_status(
-        admin,
+    // Receiver confirmation is the only path to Delivered (#1456) and
+    // releases the full remaining escrow to the carrier.
+    client.confirm_delivery(
+        receiver,
         &shipment_id,
-        &ShipmentStatus::Delivered,
         &BytesN::from_array(env, &[0x73u8; 32]),
     );
-    client.release_escrow(receiver, &shipment_id);
     shipment_id
 }
 
@@ -879,9 +880,11 @@ fn test_auto_mint_nft_disabled_skips_minting() {
     let nft = register_settlement_nft(&env, &client, &admin);
     assert!(!client.get_contract_config().auto_mint_nft);
 
-    let company = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let receiver = Address::generate(&env);
+    // The proof is minted to the carrier, which must be an account (a
+    // contract recipient has to opt in to receiving NFTs).
+    let company = account_address(&env, 0);
+    let carrier = account_address(&env, 1);
+    let receiver = account_address(&env, 2);
     client.add_company(&admin, &company);
     client.add_carrier(&admin, &carrier);
     client.add_carrier_to_whitelist(&company, &carrier);
@@ -910,9 +913,11 @@ fn test_auto_mint_nft_enabled_mints_settlement_proof() {
     client.update_config(&admin, &cfg);
     assert!(client.get_contract_config().auto_mint_nft);
 
-    let company = Address::generate(&env);
-    let carrier = Address::generate(&env);
-    let receiver = Address::generate(&env);
+    // The proof is minted to the carrier, which must be an account (a
+    // contract recipient has to opt in to receiving NFTs).
+    let company = account_address(&env, 0);
+    let carrier = account_address(&env, 1);
+    let receiver = account_address(&env, 2);
     client.add_company(&admin, &company);
     client.add_carrier(&admin, &carrier);
     client.add_carrier_to_whitelist(&company, &carrier);

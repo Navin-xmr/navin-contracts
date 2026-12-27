@@ -152,7 +152,11 @@ mod tests {
     /// proposal time, so digest tests that only care about the action
     /// payload — not real shipment business state — need a real id instead
     /// of an arbitrary placeholder like `42`.
-    fn create_real_shipment(env: &Env, client: &crate::NavinShipmentClient, admin: &Address) -> u64 {
+    fn create_real_shipment(
+        env: &Env,
+        client: &crate::NavinShipmentClient,
+        admin: &Address,
+    ) -> u64 {
         let company = Address::generate(env);
         let receiver = Address::generate(env);
         let carrier = Address::generate(env);
@@ -1581,12 +1585,12 @@ mod tests {
 
         // The salted helper reproduces the stored digest.
         assert_eq!(
-            client.compute_proposal_digest_with_salt(&proposal_id, &action, &salt),
+            client.compute_salted_proposal_digest(&proposal_id, &action, &salt),
             stored
         );
         // A wrong salt gives a different digest.
         assert_ne!(
-            client.compute_proposal_digest_with_salt(&proposal_id, &action, &wrong_salt),
+            client.compute_salted_proposal_digest(&proposal_id, &action, &wrong_salt),
             stored
         );
 
