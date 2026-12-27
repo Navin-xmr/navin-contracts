@@ -574,10 +574,7 @@ pub fn is_company_suspended_v2(env: &Env, company: &Address) -> bool {
         return true;
     }
     // Check generic role suspension (suspend_role with Role::Company)
-    if is_role_suspended(env, company, &Role::Company) {
-        return true;
-    }
-    false
+    is_role_suspended(env, company, &Role::Company)
 }
 
 /// Returns true when the company has an active suspension flag.
